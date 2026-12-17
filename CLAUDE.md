@@ -33,6 +33,7 @@
 - Modo "Fora dos streamings" (passo 3): só filmes que não estão em NENHUM streaming no Brasil. O cartão diz onde alugar/comprar ou, se não houver loja digital, sugere procurar em mídia física. Sem botão de busca de mídia física (o João não quis).
 
 ## Como o app funciona (para quem for mexer no código)
+- Versão dos arquivos: `index.html` carrega `style.css?v=N` e `app.js?v=N`. A cada publicação que mude esses arquivos, aumente o N, senão o navegador do João continua com a versão antiga.
 - Site estático no GitHub Pages: `index.html`, `style.css`, `app.js`, `manifest.webmanifest`, `icones/`. Sem servidor e sem etapa de build.
 - Bibliotecas por CDN: JSZip (ler o .zip) e PapaParse (ler os CSVs).
 - Tudo do usuário fica no `localStorage` com prefixo `rbx:` (chave, .zip, usuário, streamings, filtro, filmes escondidos, pessoa do modo "com alguém" e caches do TMDB).
