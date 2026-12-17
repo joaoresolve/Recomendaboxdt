@@ -30,6 +30,7 @@
 - Atualização automática pelo feed (RSS) do diário do Letterboxd, lida por uma tarefa do GitHub (opção A). O arquivo `dados/diario.json` fica público no repositório: o João aprovou, porque o diário já é público no Letterboxd.
 - Não fazer scraping, nem por serviço de terceiros. A watchlist continua vindo só do .zip.
 - O aviso de "chegou na watchlist" aparece só dentro do app (não há notificação no celular, porque isso exigiria servidor).
+- Modo "Fora dos streamings" (passo 3): só filmes que não estão em NENHUM streaming no Brasil. O cartão diz onde alugar/comprar ou, se não houver loja digital, sugere procurar em mídia física. Sem botão de busca de mídia física (o João não quis).
 
 ## Como o app funciona (para quem for mexer no código)
 - Site estático no GitHub Pages: `index.html`, `style.css`, `app.js`, `manifest.webmanifest`, `icones/`. Sem servidor e sem etapa de build.
@@ -39,6 +40,7 @@
 - "Já visto" = watched.csv + ratings.csv + diário, comparando nome + ano (±1) e o id do TMDB.
 - "Você deve gostar": perfil de gêneros, diretores, atores e décadas, com peso (nota − 3); junta recomendações do TMDB a partir dos filmes com 4★ ou mais e os bem avaliados nos gêneros favoritos; só mostra se combinar de verdade.
 - Filtro do dia (duração e gênero) vale para os três cartões. O mesmo filme não aparece em dois cartões.
+- Fora dos streamings: a disponibilidade vem do TMDB (flatrate/free/ads = streaming; rent/buy = lojas). O TMDB não informa preços. Nesse modo o aviso de "chegou na watchlist" não roda.
 
 ## Lista de ideias para depois
 (vazia)

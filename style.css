@@ -106,3 +106,8 @@ button:disabled { opacity: .5; cursor: progress; }
 .modal .close { justify-self: end; background: #fff; color: #111; }
 .modal .video { aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden; }
 .modal iframe { width: 100%; height: 100%; border: 0; }
+
+.switch.off { margin: 0 0 12px; align-items: flex-start; }
+.switch.off input { margin-top: 2px; flex: none; }
+.switch small { display: block; font-weight: 400; color: var(--muted); font-size: 14px; }
+.providers.dim { opacity: .45; }

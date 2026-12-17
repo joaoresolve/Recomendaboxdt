@@ -23,6 +23,7 @@
     duo: LS.get('duo', false),
     hidden: LS.get('hidden', {}), // id -> {t, y}
     filter: LS.get('filter', { dur: 0, genre: '' }),
+    off: LS.get('off', false), // modo "fora dos streamings"
     diary: null, // dados/diario.json
   };
   // search: nome|ano -> {id, g}; prov: id -> onde assistir; meta: id -> gêneros, diretores, elenco, ano, duração
@@ -115,11 +116,13 @@
   // Onde o filme está disponível no Brasil (guardado por 3 dias)
   async function providersOf(id) {
     const c = cache.prov[id];
-    if (c && Date.now() - c.t < 3 * DAY) return c;
+    if (c && c.shop && Date.now() - c.t < 3 * DAY) return c;
     const d = await tmdb(`/movie/${id}/watch/providers`);
     const r = d?.results?.[REGION];
     const ids = r ? [...(r.flatrate || []), ...(r.free || []), ...(r.ads || [])].map((p) => p.provider_id) : [];
-    const v = { t: Date.now(), ids: [...new Set(ids)], link: r?.link || '' };
+    // lojas digitais (alugar ou comprar), sem repetir variações do mesmo nome
+    const shop = r ? [...new Set([...(r.rent || []), ...(r.buy || [])].map((p) => p.provider_name))] : [];
+    const v = { t: Date.now(), ids: [...new Set(ids)], shop, link: r?.link || '' };
     cache.prov[id] = v;
     saveCache();
     return v;
@@ -129,9 +132,14 @@
     const p = await providersOf(id);
     return state.providers.filter((x) => p.ids.includes(x.id));
   };
+  // Serve para as sugestões? Normal: está num dos seus streamings. Fora dos streamings: não está em nenhum.
+  const fits = async (id) => (state.off ? (await providersOf(id)).ids.length === 0 : (await availOn(id)).length > 0);
   const provIds = () => state.providers.map((p) => p.id).join('|');
   const pname = () => (state.providers.length === 1 ? state.providers[0].name : 'seus streamings');
   const noPrefix = () => (state.providers.length === 1 ? 'no ' : 'nos ');
+  const inWhere = () => (state.off ? 'fora dos streamings' : noPrefix() + pname());
+  const isWhere = (plural) => (state.off ? `não ${plural ? 'estão' : 'está'} em nenhum streaming` : `${plural ? 'estão' : 'está'} ${noPrefix()}${pname()}`);
+  const ready = () => state.providers.length > 0 || state.off;
 
   // ---------- filtro do dia ----------
   const filterOn = () => !!(state.filter.dur || state.filter.genre);
@@ -256,7 +264,7 @@
     trending: { list: [], i: -1 },
     foryou: { list: [], ranked: [], i: -1, scanned: 0 },
   };
-  const dataSig = () => JSON.stringify([provIds(), duoOn(), state.lb?.at, state.partner?.lb?.at, diaryActive() && state.diary.atualizado]);
+  const dataSig = () => JSON.stringify([state.off ? 'off' : provIds(), duoOn(), state.lb?.at, state.partner?.lb?.at, diaryActive() && state.diary.atualizado]);
 
   // Watchlist: descobre quais filmes estão nos seus streamings (o filtro do dia é aplicado na hora de mostrar)
   let wlPromise = null;
@@ -278,22 +286,20 @@
       await pool(wl, 6, async (item) => {
         const m = await resolve(item);
         if (m && !seenIds.has(m.id)) {
-          const on = await availOn(m.id);
-          if (on.length) found.push({ id: m.id, owners: item.owners, meta: await metaOf(m.id) });
+          if (await fits(m.id)) found.push({ id: m.id, owners: item.owners, meta: await metaOf(m.id) });
         }
         progress(`Olhando ${duoOn() ? 'as watchlists' : 'sua watchlist'}: ${++done} de ${wl.length}…`);
       });
       rec.watchlist = { all: found, list: [], i: -1, total: wl.length, sig, at: Date.now() };
-      if (!duoOn()) await checkNews(found);
+      if (!duoOn() && !state.off) await checkNews(found);
     })();
     wlPromise.sig = sig;
     return wlPromise.finally(() => { wlPromise = null; });
   }
 
   const discover = (extra, pages) => Promise.all(pages.map((page) => tmdb('/discover/movie', {
-    with_watch_providers: provIds(),
+    ...(state.off ? {} : { with_watch_providers: provIds(), with_watch_monetization_types: 'flatrate|free|ads' }),
     watch_region: REGION,
-    with_watch_monetization_types: 'flatrate|free|ads',
     include_adult: 'false',
     language: 'en-US',
     page,
@@ -302,8 +308,13 @@
   }))).then((ps) => ps.flatMap((p) => p?.results || []));
 
   async function buildTrending() {
-    const all = await discover({ sort_by: 'popularity.desc' }, [1, 2, 3]);
-    rec.trending = { list: all.map((m, k) => ({ ...m, rank: k + 1 })).filter((m) => !isSeen(m)), i: -1 };
+    let all = (await discover({ sort_by: 'popularity.desc' }, state.off ? [1, 2, 3, 4, 5] : [1, 2, 3])).map((m, k) => ({ ...m, rank: k + 1 }));
+    all = all.filter((m) => !isSeen(m));
+    if (state.off) {
+      const ok = await pool(all, 8, (m) => fits(m.id));
+      all = all.filter((m, k) => ok[k]);
+    }
+    rec.trending = { list: all, i: -1 };
   }
 
   // Perfil de gosto: cada nota soma (nota - 3). 5★ = +2, 4★ = +1, 3★ = 0, 2★ = -1, ½★ = -2,5
@@ -383,7 +394,7 @@
       : Object.entries(p.g).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([g]) => g);
     if (topGenres.length) {
       const found = await discover({ with_genres: topGenres.join('|'), sort_by: 'vote_average.desc', 'vote_count.gte': 300 }, [1, 2, 3]);
-      for (const x of found) add(x).avail = true;
+      for (const x of found) add(x).avail = !state.off; // no modo normal, a busca já veio dos seus streamings
     }
 
     // 3) Ordenar: primeiro uma nota rápida, depois a completa (com diretores, atores e duração) para os melhores
@@ -412,7 +423,7 @@
       while (f.i + 1 >= f.list.length && f.scanned < f.ranked.length) {
         const batch = f.ranked.slice(f.scanned, f.scanned + 8);
         f.scanned += batch.length;
-        const ok = await pool(batch, 8, async (c) => c.avail || (await availOn(c.m.id)).length > 0);
+        const ok = await pool(batch, 8, async (c) => c.avail || fits(c.m.id));
         batch.forEach((c, k) => { if (ok[k]) f.list.push(c); });
       }
       if (f.i + 1 >= f.list.length) return null;
@@ -488,11 +499,14 @@
       </div>
       ${meta ? `<p class="meta">${esc(meta)}</p>` : ''}
       <p class="why">${esc(why)}</p>
-      <p class="where">${on.map((p) => (p.logo ? `<img alt="" src="${IMG}w92${esc(p.logo)}">` : '')).join('')}<span>Disponível ${on.length === 1 ? 'no' : 'em'} <b>${esc(listNames(on.map((p) => p.name)))}</b></span></p>
+      ${state.off ? (w.shop.length
+        ? `<p class="where"><span>Fora dos streamings. Para alugar ou comprar em: <b>${esc(listNames(w.shop.slice(0, 4)))}</b>.</span></p>`
+        : '<p class="where"><span>Não está em streaming nem em loja digital no Brasil. Vale procurar em mídia física (DVD ou Blu-ray).</span></p>')
+      : `<p class="where">${on.map((p) => (p.logo ? `<img alt="" src="${IMG}w92${esc(p.logo)}">` : '')).join('')}<span>Disponível ${on.length === 1 ? 'no' : 'em'} <b>${esc(listNames(on.map((p) => p.name)))}</b></span></p>`}
       ${trailer ? `<button type="button" class="trailer-btn" data-yt="${esc(trailer)}">▶ Ver trailer</button>` : ''}
       ${d.overview ? `<p class="plot">${esc(d.overview)}</p>` : ''}
       <div class="links">
-        ${/^https:\/\//.test(w.link) ? `<a href="${esc(w.link)}" target="_blank" rel="noopener">Onde assistir</a>` : ''}
+        ${/^https:\/\//.test(w.link) && (!state.off || w.shop.length) ? `<a href="${esc(w.link)}" target="_blank" rel="noopener">Onde assistir</a>` : ''}
         <a href="https://letterboxd.com/tmdb/${encodeURIComponent(id)}/" target="_blank" rel="noopener">Ver no Letterboxd</a>
       </div>`;
   }
@@ -505,7 +519,9 @@
     const ok = w.all.filter((x) => !isHidden(x.id) && passes(x.meta));
     if (!ok.length) {
       if (!w.total) return empty('c-watchlist', duoOn() ? 'As watchlists de vocês estão vazias no .zip.' : 'Sua watchlist está vazia no arquivo do Letterboxd.');
-      return empty('c-watchlist', withFilter(`Nenhum filme ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} está ${noPrefix()}${pname()} agora.`));
+      return empty('c-watchlist', withFilter(state.off
+        ? `Todos os filmes ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} estão em algum streaming agora.`
+        : `Nenhum filme ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} está ${noPrefix()}${pname()} agora.`));
     }
     // sorteia sem repetir até passar por todos
     if (!w.list.length || w.i + 1 >= w.list.length || w.list.some((x) => !ok.includes(x))) {
@@ -517,34 +533,37 @@
     const it = w.list[++w.i];
     const n = ok.length;
     let why = n === 1
-      ? `É o único filme ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} que está ${noPrefix()}${pname()}.`
-      : `Sorteado entre ${n} filmes ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} que estão ${noPrefix()}${pname()}.`;
+      ? `É o único filme ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} que ${isWhere(false)}.`
+      : `Sorteado entre ${n} filmes ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} que ${isWhere(true)}.`;
     if (duoOn()) why += it.owners.length > 1 ? ' Está na lista dos dois!' : it.owners[0] === 'eu' ? ' Está na sua lista.' : ` Está na lista de ${partnerName()}.`;
     await renderFilm('c-watchlist', it.id, why);
   }
 
   async function showTrending() {
     const t = rec.trending;
-    const ok = t.list.filter((m) => !isHidden(m.id));
-    if (!ok.length) return empty('c-trending', withFilter(`Não achei filme em alta ${noPrefix()}${pname()} que ${duoOn() ? 'vocês ainda não viram' : 'você ainda não viu'}.`));
+    const elsewhere = ['c-watchlist', 'c-foryou'].map((id) => $(`#${id} .film`).dataset.id);
+    const ok = t.list.filter((m) => !isHidden(m.id) && !elsewhere.includes(String(m.id)));
+    if (!ok.length) return empty('c-trending', withFilter(`Não achei filme em alta ${inWhere()} que ${duoOn() ? 'vocês ainda não viram' : 'você ainda não viu'}.`));
     const cur = t.list[t.i];
     let k = cur ? ok.indexOf(cur) + 1 : 0;
     if (k >= ok.length) k = 0;
     const m = ok[k];
     t.i = t.list.indexOf(m);
     const where = state.providers.length === 1 ? `do ${pname()}` : 'entre os seus streamings';
-    await renderFilm('c-trending', m.id, `É o ${m.rank}º filme mais popular ${where} agora.`);
+    await renderFilm('c-trending', m.id, state.off
+      ? 'Está entre os filmes mais populares agora e não está em nenhum streaming no Brasil.'
+      : `É o ${m.rank}º filme mais popular ${where} agora.`);
   }
 
   async function showForYou() {
     const f = rec.foryou;
     if (f.none) return empty('c-foryou', 'Para essa sugestão eu preciso das notas. Envie a exportação completa do Letterboxd.');
-    wait('c-foryou', `Procurando ${noPrefix()}${pname()}…`);
+    wait('c-foryou', `Procurando ${inWhere()}…`);
     let c = await nextForYou();
     if (!c) {
       const elsewhere = ['c-watchlist', 'c-trending'].map((id) => $(`#${id} .film`).dataset.id);
       const ok = f.list.filter((x) => !isHidden(x.m.id) && !elsewhere.includes(String(x.m.id)));
-      if (!ok.length) return empty('c-foryou', withFilter(`Não achei nada ${noPrefix()}${pname()} que combine de verdade com ${duoOn() ? 'o gosto de vocês' : 'o seu gosto'}.`));
+      if (!ok.length) return empty('c-foryou', withFilter(`Não achei nada ${inWhere()} que combine de verdade com ${duoOn() ? 'o gosto de vocês' : 'o seu gosto'}.`));
       c = ok[0]; f.i = f.list.indexOf(c); // acabou a lista: volta ao começo
     }
     await renderFilm('c-foryou', c.m.id, await whyForYou(c));
@@ -554,9 +573,10 @@
   const cardOf = { watchlist: 'c-watchlist', trending: 'c-trending', foryou: 'c-foryou' };
 
   function setTitles() {
-    $('#c-watchlist h2').textContent = duoOn() ? 'Das watchlists de vocês' : 'Da sua watchlist';
-    $('#c-trending h2').textContent = state.providers.length === 1 ? `Em alta no ${state.providers[0].name}` : 'Em alta nos seus streamings';
-    $('#c-foryou h2').textContent = duoOn() ? 'Vocês devem gostar' : 'Você deve gostar';
+    const off = state.off ? ', fora dos streamings' : '';
+    $('#c-watchlist h2').textContent = (duoOn() ? 'Das watchlists de vocês' : 'Da sua watchlist') + off;
+    $('#c-trending h2').textContent = state.off ? 'Em alta, fora dos streamings' : state.providers.length === 1 ? `Em alta no ${state.providers[0].name}` : 'Em alta nos seus streamings';
+    $('#c-foryou h2').textContent = (duoOn() ? 'Vocês devem gostar' : 'Você deve gostar') + off;
   }
 
   let running = false;
@@ -566,7 +586,7 @@
     if (running) return;
     if (!state.key) { msg(gm, 'Falta a chave do TMDB (passo 1).', true); $('#step-key').open = true; return; }
     if (!hasData()) { msg(gm, 'Falta enviar seus dados do Letterboxd (passo 2).', true); $('#step-lb').open = true; return; }
-    if (!state.providers.length) { msg(gm, 'Marque pelo menos um streaming (passo 3).', true); $('#step-prov').open = true; return; }
+    if (!ready()) { msg(gm, 'Marque pelo menos um streaming ou ligue "Fora dos streamings" (passo 3).', true); $('#step-prov').open = true; return; }
     running = true;
     msg(gm, '');
     go.disabled = true;
@@ -676,7 +696,9 @@
     const n = new Set([...lb.watched, ...lb.ratings].map((r) => keyOf(r.name, r.year))).size;
     $('#ok-lb').textContent = hasData() ? `✓ ${n} filmes` : '';
     $('#duo-file-label').textContent = state.partner ? 'Trocar o .zip' : 'Enviar o .zip';
-    $('#ok-prov').textContent = state.providers.length ? '✓ ' + (state.providers.length === 1 ? state.providers[0].name : `${state.providers.length} serviços`) : '';
+    $('#ok-prov').textContent = state.off ? '✓ fora dos streamings' : state.providers.length ? '✓ ' + (state.providers.length === 1 ? state.providers[0].name : `${state.providers.length} serviços`) : '';
+    $('#off').checked = state.off;
+    $('#providers').classList.toggle('dim', state.off);
     $('#ok-duo').textContent = state.partner ? (duoOn() ? `✓ ligado com ${partnerName()}` : 'desligado') : '';
     $('#duo-switch').hidden = !state.partner;
     $('#duo-remove').hidden = !state.partner;
@@ -729,7 +751,7 @@
       msg(lm, `Pronto! ${lb.watched.length} filmes vistos, ${lb.ratings.length} com nota e ${lb.watchlist.length} na watchlist.`);
       invalidate();
       refreshStatus();
-      if (!state.providers.length) { $('#step-lb').open = false; $('#step-prov').open = true; }
+      if (!ready()) { $('#step-lb').open = false; $('#step-prov').open = true; }
     } catch (err) {
       msg(lm, err.message || 'Não consegui ler esse arquivo.', true);
     }
@@ -745,6 +767,15 @@
     refreshStatus();
   });
 
+  $('#off').addEventListener('change', (e) => {
+    state.off = e.target.checked;
+    LS.set('off', state.off);
+    invalidate();
+    refreshStatus();
+    setTitles();
+    msg($('#go-msg'), ready() ? 'Pronto! Toque em "Recomendar filmes".' : '');
+    rerunIfShown();
+  });
   $('#prov-filter').addEventListener('input', drawProviders);
   $('#providers').addEventListener('click', (e) => {
     const b = e.target.closest('.prov');
@@ -753,10 +784,11 @@
     const has = state.providers.some((x) => x.id === p.id);
     state.providers = has ? state.providers.filter((x) => x.id !== p.id) : [...state.providers, { id: p.id, name: p.name, logo: p.logo }];
     LS.set('providers', state.providers);
+    if (state.off) { state.off = false; LS.set('off', false); setTitles(); } // marcou um streaming: volta ao modo normal
     invalidate();
     drawProviders();
     refreshStatus();
-    msg($('#go-msg'), state.providers.length ? 'Pronto! Toque em "Recomendar filmes".' : '');
+    msg($('#go-msg'), ready() ? 'Pronto! Toque em "Recomendar filmes".' : '');
   });
 
   $('#duo-name').addEventListener('change', () => {
@@ -884,12 +916,12 @@
     setTitles();
     $('#step-key').open = !state.key;
     $('#step-lb').open = !!state.key && !hasData();
-    $('#step-prov').open = !!state.key && hasData() && !state.providers.length;
-    const ready = state.key && hasData() && state.providers.length;
-    if (ready) msg($('#go-msg'), `Tudo pronto. ${state.providers.length === 1 ? 'Streaming: ' + state.providers[0].name : state.providers.length + ' streamings marcados'}.`);
+    $('#step-prov').open = !!state.key && hasData() && !ready();
+    const allSet = state.key && hasData() && ready();
+    if (allSet) msg($('#go-msg'), state.off ? 'Tudo pronto. Modo: fora dos streamings.' : `Tudo pronto. ${state.providers.length === 1 ? 'Streaming: ' + state.providers[0].name : state.providers.length + ' streamings marcados'}.`);
     loadProviders();
     loadGenreSelect();
     // confere em segundo plano se chegou algo da watchlist
-    if (ready && !duoOn()) buildWatchlist().catch(() => {});
+    if (allSet && !duoOn() && !state.off) buildWatchlist().catch(() => {});
   })();
 }
