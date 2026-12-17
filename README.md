@@ -1,4 +1,4 @@
-# Recomandaboxdt
+# Recomendaboxdt
 
 Três filmes para hoje, a partir do seu Letterboxd, no streaming que você escolher:
 

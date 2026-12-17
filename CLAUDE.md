@@ -1,4 +1,4 @@
-# Instruções do projeto Recomandaboxdt
+# Instruções do projeto Recomendaboxdt
 
 ## Sobre mim
 - Sou o João. Não sou programador. Escreva em português simples, sem jargão técnico, e com respostas curtas.
