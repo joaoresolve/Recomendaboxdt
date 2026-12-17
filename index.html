@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recomandaboxdt</title>
+<meta name="description" content="Recomendações de filmes a partir do seu Letterboxd, filtradas pelo streaming que você escolher.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <h1>Recomandaboxdt</h1>
+    <p>Três filmes para hoje: um da sua watchlist, um em alta no seu streaming e um escolhido pelas suas notas no Letterboxd.</p>
+  </div>
+</header>
+
+<main class="wrap">
+  <section id="setup" class="panel">
+    <details id="step-key" open>
+      <summary><span class="n">1</span> Chave do TMDB <span class="ok" id="ok-key"></span></summary>
+      <div class="body">
+        <p class="hint">Crie uma conta grátis em <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org → Configurações → API</a> e cole aqui a <b>API Key</b> ou o <b>API Read Access Token</b>. Ela fica salva só neste navegador.</p>
+        <form id="key-form" class="row">
+          <input id="key" type="password" autocomplete="off" placeholder="Cole sua chave do TMDB" aria-label="Chave do TMDB">
+          <button type="submit">Salvar</button>
+        </form>
+        <p class="msg" id="key-msg"></p>
+      </div>
+    </details>
+
+    <details id="step-lb">
+      <summary><span class="n">2</span> Seus dados do Letterboxd <span class="ok" id="ok-lb"></span></summary>
+      <div class="body">
+        <p class="hint">No Letterboxd, vá em <b>Settings → Import &amp; Export → Export your data</b>. Envie aqui o arquivo .zip (ou os arquivos ratings.csv, watched.csv e watchlist.csv).</p>
+        <label class="file">
+          <input id="lb-file" type="file" accept=".zip,.csv" multiple>
+          <span>Escolher arquivo</span>
+        </label>
+        <p class="msg" id="lb-msg"></p>
+      </div>
+    </details>
+
+    <details id="step-prov">
+      <summary><span class="n">3</span> Streaming <span class="ok" id="ok-prov"></span></summary>
+      <div class="body">
+        <p class="hint">Toque no serviço que você vai usar hoje. Dá para trocar quando quiser.</p>
+        <div class="row">
+          <input id="prov-filter" type="search" placeholder="Buscar serviço (ex.: Globoplay)" aria-label="Buscar serviço">
+        </div>
+        <div id="providers" class="providers"></div>
+        <p class="msg" id="prov-msg"></p>
+      </div>
+    </details>
+  </section>
+
+  <div class="go">
+    <button id="go" class="big" type="button">Recomendar filmes</button>
+    <p class="msg" id="go-msg"></p>
+  </div>
+
+  <section id="results" class="results" hidden>
+    <article class="card" id="c-watchlist">
+      <h2>Da sua watchlist</h2>
+      <div class="film"></div>
+      <button class="again" type="button" data-k="watchlist">Sortear outro</button>
+    </article>
+    <article class="card" id="c-trending">
+      <h2>Em alta no streaming</h2>
+      <div class="film"></div>
+      <button class="again" type="button" data-k="trending">Ver outro</button>
+    </article>
+    <article class="card" id="c-foryou">
+      <h2>Você deve gostar</h2>
+      <div class="film"></div>
+      <button class="again" type="button" data-k="foryou">Ver outro</button>
+    </article>
+  </section>
+</main>
+
+<footer class="wrap foot">
+  <p>Suas notas, sua chave e seu streaming ficam salvos só neste aparelho. Nada vai para o GitHub.</p>
+  <p>Dados de filmes e de onde assistir: <a href="https://www.themoviedb.org" target="_blank" rel="noopener">TMDB</a> e JustWatch. Este app usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.</p>
+  <p><button id="reset" type="button" class="link">Apagar meus dados deste aparelho</button></p>
+</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
