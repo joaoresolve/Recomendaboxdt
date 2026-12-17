@@ -26,11 +26,19 @@
 - Na dúvida, pergunte em vez de supor. O que eu disser que fica para depois vai para a lista de ideias abaixo, e você não sugere de novo até eu pedir.
 - Ao terminar uma mudança, diga o que preciso configurar (chaves, contas). Se não precisar de nada, diga isso.
 
+## Decisões tomadas
+- Atualização automática pelo feed (RSS) do diário do Letterboxd, lida por uma tarefa do GitHub (opção A). O arquivo `dados/diario.json` fica público no repositório: o João aprovou, porque o diário já é público no Letterboxd.
+- Não fazer scraping, nem por serviço de terceiros. A watchlist continua vindo só do .zip.
+- O aviso de "chegou na watchlist" aparece só dentro do app (não há notificação no celular, porque isso exigiria servidor).
+
 ## Como o app funciona (para quem for mexer no código)
-- Site estático no GitHub Pages: `index.html`, `style.css`, `app.js`. Sem servidor e sem etapa de build.
+- Site estático no GitHub Pages: `index.html`, `style.css`, `app.js`, `manifest.webmanifest`, `icones/`. Sem servidor e sem etapa de build.
 - Bibliotecas por CDN: JSZip (ler o .zip) e PapaParse (ler os CSVs).
-- Tudo fica no `localStorage` com prefixo `rbx:` (chave, dados do Letterboxd, streaming escolhido e caches do TMDB).
-- "Já visto" = watched.csv + ratings.csv, comparando nome + ano (±1) e o id do TMDB quando já foi encontrado.
+- Tudo do usuário fica no `localStorage` com prefixo `rbx:` (chave, .zip, usuário, streamings, filtro, filmes escondidos, pessoa do modo "com alguém" e caches do TMDB).
+- Diário automático: `.github/workflows/atualizar-diario.yml` roda `scripts/atualizar-diario.mjs pikolinobr` a cada 6 horas e acumula os filmes em `dados/diario.json`. O app só usa esse arquivo se o usuário digitado no passo 2 for o mesmo do arquivo.
+- "Já visto" = watched.csv + ratings.csv + diário, comparando nome + ano (±1) e o id do TMDB.
+- "Você deve gostar": perfil de gêneros, diretores, atores e décadas, com peso (nota − 3); junta recomendações do TMDB a partir dos filmes com 4★ ou mais e os bem avaliados nos gêneros favoritos; só mostra se combinar de verdade.
+- Filtro do dia (duração e gênero) vale para os três cartões. O mesmo filme não aparece em dois cartões.
 
 ## Lista de ideias para depois
 (vazia)
