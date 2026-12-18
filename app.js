@@ -550,21 +550,28 @@
       if (!cands.has(m.id)) cands.set(m.id, { m, rec: 0, because: [], avail: false });
       return cands.get(m.id);
     };
-    // 1) filmes parecidos com 60 que você avaliou com 4★ ou mais: os 40 de nota mais alta e os 20 mais recentes
-    const recent = (a, b) => String(b.r.date).localeCompare(String(a.r.date));
-    const liked = rated.filter((x) => x.r.rating >= 4);
-    const best40 = [...liked].sort((a, b) => b.r.rating - a.r.rating || recent(a, b)).slice(0, 40);
-    const seeds = [...best40, ...liked.filter((x) => !best40.includes(x)).sort(recent).slice(0, 20)];
+    // 1) filmes parecidos com TODOS os que você avaliou: acima da sua média puxam para cima, abaixo empurram para baixo
+    const byId = new Map();
+    for (const x of rated) if (x.r.w) byId.set(x.m.id, x); // se o mesmo filme aparece duas vezes, vale o último
+    const ids = [...byId.keys()];
     let done = 0;
-    await pool(seeds, 5, async ({ r, m }) => {
-      const d = await tmdb(`/movie/${m.id}/recommendations`, { language: 'en-US', page: 1 });
-      (d?.results || []).forEach((x, rank) => {
-        const c = add(x);
-        c.rec += (r.rating - 3) * (1 - rank / 40);
-        c.because.push(r);
-      });
-      progress(`Buscando filmes parecidos: ${++done} de ${seeds.length}…`);
+    progress(`Buscando filmes parecidos: 0 de ${ids.length}…`);
+    const chunks = [];
+    for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100));
+    await pool(chunks, 2, async (chunk) => {
+      const r = await api('/parecidos/preparar', { method: 'POST', body: JSON.stringify({ ids: chunk }) });
+      if (!r.ok) throw new Error(r.body?.erro || 'Não consegui buscar filmes parecidos agora. Tente de novo.');
+      done += chunk.length;
+      progress(`Buscando filmes parecidos: ${done} de ${ids.length}…`);
     });
+    const seeds = [...byId.values()].map((x) => ({ id: x.m.id, w: Math.round(x.r.w * 100) / 100 }));
+    const pr = await api('/parecidos', { method: 'POST', body: JSON.stringify({ seeds }) });
+    if (!pr.ok) throw new Error(pr.body?.erro || 'Não consegui buscar filmes parecidos agora. Tente de novo.');
+    for (const x of pr.body.candidatos) {
+      const c = add(x.m);
+      c.rec += x.rec;
+      c.because.push(...x.by.map((id) => byId.get(id)?.r).filter(Boolean));
+    }
     // 2) bem avaliados nos seus streamings, nos gêneros favoritos (ou nos do filtro)
     const extra = { sort_by: 'vote_average.desc', 'vote_count.gte': 300 };
     if (!f().genre && !f().mood) {
@@ -575,6 +582,8 @@
     for (const x of found) add(x).avail = !state.off; // no modo normal, a busca já veio dos seus streamings
 
     // 3) ordenar: primeiro uma nota rápida, depois a completa (com diretores, atores e duração) para os melhores
+    const maxRec = Math.max(0.001, ...[...cands.values()].map((c) => c.rec));
+    for (const c of cands.values()) c.rec = (c.rec / maxRec) * 3; // o mais indicado vale 3; os outros, proporcional
     const quality = (m) => ((m.vote_average || 6) - 6.5) * 0.3;
     let list = [...cands.values()].filter((c) => !isSeen(c.m) && !matches(listKeys, c.m) && passesQuick(c.m));
     for (const c of list) c.score = c.rec + affinity(p, c.m.genre_ids, null).total + quality(c.m);

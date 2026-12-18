@@ -192,6 +192,24 @@ async function films(items) {
   return ids.map((x) => (x === null ? null : x ? { id: x.id, g: x.g, meta: metas.get('meta:' + x.id) || null } : { id: 0 }));
 }
 
+// ---------- filmes parecidos (memória) ----------
+// Para cada filme, guarda os 20 "parecidos" que o TMDB recomenda (dados públicos, 60 dias).
+const slim = (m) => ({ id: m.id, title: m.title, original_title: m.original_title, release_date: m.release_date,
+  genre_ids: m.genre_ids || [], vote_average: m.vote_average || 0, original_language: m.original_language || '' });
+async function similarOf(ids) {
+  const keys = ids.map((id) => 'recs:' + id);
+  const got = await memGet(keys);
+  await pool(keys.filter((k) => !got.has(k)), 8, async (k) => {
+    try {
+      const d = await tmdbJson(`/movie/${k.slice(5)}/recommendations`, { language: 'en-US', page: 1 });
+      const v = (d?.results || []).slice(0, 20).map(slim);
+      got.set(k, v);
+      await memSet(k, v);
+    } catch { /* tenta de novo outra vez */ }
+  });
+  return got;
+}
+
 // ---------- http ----------
 function cors(req, res) {
   const origin = req.headers.origin;
@@ -276,6 +294,38 @@ const server = http.createServer(async (req, res) => {
       if (!Array.isArray(itens) || itens.length > 60) return send(res, 400, { erro: 'Lista de filmes inválida.' });
       const clean = itens.map((x) => ({ name: String(x?.name || '').slice(0, 300), year: parseInt(x?.year, 10) || null }));
       return send(res, 200, { resultados: await films(clean) });
+    }
+
+    // Prepara (busca e guarda) os parecidos de até 100 filmes; serve para mostrar o andamento
+    if (path === '/parecidos/preparar' && req.method === 'POST') {
+      let ids;
+      try { ids = JSON.parse(await readBody(req)).ids; } catch { ids = null; }
+      if (!Array.isArray(ids) || ids.length > 100) return send(res, 400, { erro: 'Lista inválida.' });
+      const got = await similarOf(ids.map((x) => parseInt(x, 10)).filter(Boolean));
+      return send(res, 200, { ok: true, n: got.size });
+    }
+    // Junta os parecidos de todos os filmes avaliados: cada filme soma (ou subtrai) o seu peso nos parecidos dele
+    if (path === '/parecidos' && req.method === 'POST') {
+      let seeds;
+      try { seeds = JSON.parse(await readBody(req)).seeds; } catch { seeds = null; }
+      if (!Array.isArray(seeds) || seeds.length > 3000) return send(res, 400, { erro: 'Lista inválida.' });
+      seeds = seeds.map((x) => ({ id: parseInt(x?.id, 10), w: Number(x?.w) || 0 })).filter((x) => x.id && x.w);
+      const got = await similarOf([...new Set(seeds.map((x) => x.id))]);
+      const own = new Set(seeds.map((x) => x.id));
+      const cands = new Map();
+      for (const { id, w } of seeds) {
+        (got.get('recs:' + id) || []).forEach((m, rank) => {
+          if (own.has(m.id)) return; // filme que você já avaliou
+          const c = cands.get(m.id) || { m, rec: 0, by: [] };
+          const part = w * (1 - rank / 40);
+          c.rec += part;
+          if (part > 0) c.by.push([id, part]);
+          cands.set(m.id, c);
+        });
+      }
+      const out = [...cands.values()].filter((c) => c.rec > 0).sort((a, b) => b.rec - a.rec).slice(0, 500)
+        .map((c) => ({ m: c.m, rec: Math.round(c.rec * 1000) / 1000, by: c.by.sort((a, b) => b[1] - a[1]).slice(0, 3).map((x) => x[0]) }));
+      return send(res, 200, { candidatos: out });
     }
 
     if (path.startsWith('/tmdb/') && req.method === 'GET') {
