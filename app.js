@@ -12,26 +12,34 @@
   // ---------- armazenamento no navegador ----------
   // Estes dados vão também para o servidor, para ficarem iguais em todos os aparelhos.
   // (Os caches do TMDB ficam só no aparelho, para deixar o app rápido.)
-  const SYNC = ['lb', 'user', 'providers', 'off', 'filter', 'hidden', 'partner', 'duo', 'daily', 'wlavail'];
+  const SYNC = ['lb', 'providers', 'off', 'filter', 'hidden', 'partner', 'duo', 'daily', 'wlavail', 'hoje', 'chegou', 'surpresas'];
   let pushT = null;
   const LS = {
     get(k, d) { try { const v = localStorage.getItem('rbx:' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
     set(k, v, quiet) {
       try { localStorage.setItem('rbx:' + k, JSON.stringify(v)); } catch { /* cheio ou bloqueado */ }
-      if (!quiet && SYNC.includes(k)) { clearTimeout(pushT); pushT = setTimeout(() => pushData(), 1200); }
+      if (!quiet && SYNC.includes(k)) { clearTimeout(pushT); pushT = setTimeout(() => { pushT = null; pushData(); }, 800); }
     },
   };
-  const FILTER0 = { dur: 0, genre: '', mood: '', vote: 0, dec: '', country: '', lang: '' };
+  const FILTER0 = { dur: 0, genre: '', moods: [], vote: 0, dec: '', country: '', lang: '' };
+  const MOOD_IDS = ['sorrir', 'aconch', 'romance', 'chorar', 'pensar', 'misterio', 'tensao', 'medo', 'acao', 'real', 'familia', 'anim', 'classico', 'joia', 'mundo', 'brasil'];
+  // filtro guardado (aceita o formato antigo, que tinha um clima só)
+  const fixFilter = (o) => {
+    const x = { ...FILTER0, ...(o || {}) };
+    delete x.mood;
+    x.moods = (Array.isArray(x.moods) ? x.moods : []).filter((id) => MOOD_IDS.includes(id)).slice(0, 2);
+    return x;
+  };
   const oldProvider = LS.get('provider', null); // versão 1 guardava um streaming só
   const state = {
     token: LS.get('token', ''), // crachá dado pelo servidor depois da senha
     providers: LS.get('providers', oldProvider ? [oldProvider] : []), // [{id, name, logo}]
     lb: LS.get('lb', null), // {ratings, watched, watchlist, at}
-    user: LS.get('user', ''),
+    user: 'pikolinobr', // fixo: o app é só do João (o diário automático lê esta conta)
     partner: LS.get('partner', null), // {name, lb}
     duo: LS.get('duo', false),
     hidden: LS.get('hidden', {}), // id -> {t, y}
-    filter: { ...FILTER0, ...LS.get('filter', {}) },
+    filter: fixFilter(LS.get('filter', {})),
     off: LS.get('off', false), // modo "fora dos streamings"
     diary: null, // dados/diario.json
   };
@@ -72,8 +80,7 @@
   function loggedOut() {
     state.token = '';
     try { localStorage.removeItem('rbx:token'); } catch { /* ignora */ }
-    refreshStatus();
-    $('#step-key').open = true;
+    showOnboarding();
   }
   async function api(path, opts = {}) {
     const headers = { ...(opts.body ? { 'content-type': 'application/json' } : {}), ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) };
@@ -81,16 +88,17 @@
     try { r = await fetch(SERVIDOR + path, { ...opts, headers }); } catch { throw new Error('Não consegui falar com o seu servidor. Confira sua internet e tente de novo.'); }
     let body = null;
     try { body = await r.json(); } catch { /* sem corpo */ }
-    if (r.status === 401 && path !== '/entrar') { loggedOut(); throw new Error('Entre de novo com sua senha (passo 1).'); }
+    if (r.status === 401 && path !== '/entrar') { loggedOut(); throw new Error('Entre de novo com sua senha.'); }
     return { status: r.status, ok: r.ok, body };
   }
   // Junta os dados deste aparelho e manda para o servidor
   let pushing = Promise.resolve();
-  function pushData() {
+  function pushData(keep) {
     if (!state.token) return pushing;
     const dados = {};
     for (const k of SYNC) { const v = LS.get(k, undefined); if (v !== undefined) dados[k] = v; }
-    pushing = pushing.then(() => api('/dados', { method: 'PUT', body: JSON.stringify({ dados }) })).catch(() => {});
+    const body = JSON.stringify({ dados });
+    pushing = pushing.then(() => api('/dados', { method: 'PUT', body, keepalive: !!keep && body.length < 60000 })).catch(() => {});
     return pushing;
   }
   // Traz os dados do servidor para este aparelho (o servidor manda)
@@ -100,10 +108,9 @@
       else try { localStorage.removeItem('rbx:' + k); } catch { /* ignora */ }
     }
     state.lb = LS.get('lb', null);
-    state.user = LS.get('user', '');
     state.providers = LS.get('providers', []);
     state.off = LS.get('off', false);
-    state.filter = { ...FILTER0, ...LS.get('filter', {}) };
+    state.filter = fixFilter(LS.get('filter', {}));
     state.hidden = LS.get('hidden', {});
     state.partner = LS.get('partner', null);
     state.duo = LS.get('duo', false);
@@ -119,7 +126,7 @@
 
   // ---------- TMDB (pelo servidor, que guarda a chave) ----------
   async function tmdb(path, params = {}) {
-    if (!state.token) throw new Error('Entre com sua senha (passo 1).');
+    if (!state.token) throw new Error('Entre com sua senha.');
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, v);
     const qs = q.toString();
@@ -157,8 +164,8 @@
   // Dados de um filme: título em português, pôster, gêneros, diretores, 5 primeiros atores, ano, duração, nota, país e idioma
   async function metaOf(id) {
     const c = cache.meta[id];
-    if (c && 'l' in c) return c;
-    const d = await tmdb(`/movie/${id}`, { append_to_response: 'credits', language: 'pt-BR' });
+    if (c && 'k' in c) return c;
+    const d = await tmdb(`/movie/${id}`, { append_to_response: 'credits,keywords', language: 'pt-BR' });
     if (!d) return null;
     const v = {
       t: d.title || d.original_title || '',
@@ -171,6 +178,8 @@
       v: d.vote_average || 0,
       c: d.origin_country?.length ? d.origin_country : (d.production_countries || []).map((x) => x.iso_3166_1),
       l: d.original_language || '',
+      k: (d.keywords?.keywords || []).map((x) => x.id),
+      n: d.vote_count || 0,
     };
     cache.meta[id] = v;
     saveCache();
@@ -215,64 +224,114 @@
     return 'Não está em plataformas digitais no Brasil';
   }
 
-  // ---------- filtro do dia ----------
-  // Clima -> gêneros do TMDB. any: pelo menos um; all: todos; none: nenhum
-  const MOODS = {
-    leve: { any: [35, 16, 10751], none: [27, 53, 10752] }, // comédia, animação, família; sem terror, suspense, guerra
-    pensar: { any: [99, 878, 9648, 18], none: [35, 10751, 16, 28] }, // documentário, ficção científica, mistério, drama
-    chorar: { all: [18], none: [35, 27, 28, 53, 16] }, // drama, sem comédia, terror, ação, suspense, animação
-    tensao: { any: [53, 27, 80], none: [35, 10751, 16] }, // suspense, terror, crime
-  };
+  // ---------- climas e filtro do dia ----------
+  // any: pelo menos um desses gêneros; all: todos; none: nenhum; kw: palavras-chave do TMDB que só dão bônus;
+  // needKw: precisa ter uma dessas palavras-chave; vote/cnt: nota e número de votos mínimos; maxCnt: votos máximos;
+  // maxY: lançado até esse ano; maxDur: duração máxima; langs: idiomas originais; country: país de origem
+  const MOODS = [
+    { id: 'sorrir', n: 'Pra sair sorrindo', d: 'Leve, engraçado, faz bem', tone: '#e0a21a', grp: 0, any: [35, 10751, 16, 10402], none: [27, 53, 80, 10752], kw: [334465, 6054, 319357, 383896], vote: 6.5, cnt: 200 },
+    { id: 'aconch', n: 'Aconchegante', d: 'Calmo, caloroso, sem sustos', tone: '#c27a3a', grp: 0, any: [35, 18, 10749, 10751], none: [27, 53, 80, 10752, 28], kw: [326774, 1415, 10683, 9914], maxDur: 125, vote: 6.8 },
+    { id: 'romance', n: 'Romântico', d: 'Histórias de amor', tone: '#e8453c', grp: 0, all: [10749], none: [27, 53, 10752], kw: [215295, 13072, 9799], vote: 6.5, cnt: 200 },
+    { id: 'chorar', n: 'Pra chorar', d: 'Drama que emociona', tone: '#3a7ac2', grp: 0, all: [18], none: [35, 27, 28, 53, 16], kw: [156924, 9872, 697, 6564], vote: 7, cnt: 300 },
+    { id: 'pensar', n: 'Pra pensar', d: 'Ideias que ficam na cabeça', tone: '#8a5ac2', grp: 0, any: [878, 18, 9648, 99], none: [35, 10751, 16, 28], kw: [4379, 212737, 181324, 4565], vote: 7.2, cnt: 300 },
+    { id: 'misterio', n: 'Mistério e reviravolta', d: 'Quem foi? E aquele final?', tone: '#5a6b8a', grp: 0, any: [9648, 53, 80], none: [10751, 16], kw: [275311, 703, 326438, 12570], vote: 6.8, cnt: 200 },
+    { id: 'tensao', n: 'Tensão', d: 'Na ponta da cadeira', tone: '#c24a3a', grp: 0, any: [53, 80], none: [35, 10751, 16], kw: [288394, 10051, 12565, 15076], vote: 6.5, cnt: 200 },
+    { id: 'medo', n: 'Medo de verdade', d: 'Terror bem avaliado', tone: '#6b6b6b', grp: 0, all: [27], none: [35, 10751], kw: [162846, 12377, 6152, 12339], vote: 6.5, cnt: 300 },
+    { id: 'acao', n: 'Ação e aventura', d: 'Ritmo, perseguição, viagem', tone: '#d9792a', grp: 1, any: [28, 12], none: [99, 16], kw: [10349, 10051, 9715], vote: 6.5, cnt: 500 },
+    { id: 'real', n: 'História real', d: 'Baseado em fatos', tone: '#3a8a6b', grp: 1, none: [99], needKw: [9672, 5565], vote: 6.5, cnt: 100 },
+    { id: 'familia', n: 'Pra ver em família', d: 'Para todas as idades', tone: '#2a9ab0', grp: 1, all: [10751], none: [27, 53, 80, 10752], vote: 6.5 },
+    { id: 'anim', n: 'Animação pra adulto', d: 'Desenho que não é infantil', tone: '#b04aa0', grp: 1, all: [16], none: [10751], kw: [210024], vote: 7, cnt: 100 },
+    { id: 'classico', n: 'Clássico', d: 'Até 1979, aclamado', tone: '#8a6b3a', grp: 2, maxY: 1979, vote: 7.5, cnt: 500 },
+    { id: 'joia', n: 'Joia escondida', d: 'Ótimo e pouco conhecido', tone: '#1d9a7a', grp: 2, vote: 7.2, cnt: 50, maxCnt: 1000 },
+    { id: 'mundo', n: 'Cinema do mundo', d: 'Fora do inglês', tone: '#2a6bb0', grp: 2, langs: ['fr', 'es', 'it', 'de', 'ja', 'ko', 'zh', 'cn', 'sv', 'da', 'no', 'fa', 'hi', 'tr', 'pl', 'ro', 'ar', 'th'], vote: 7, cnt: 100 },
+    { id: 'brasil', n: 'Cinema brasileiro', d: 'Feito no Brasil', tone: '#1d8a4a', grp: 2, country: 'BR', vote: 6.5, cnt: 30 },
+  ];
+  const MOOD = Object.fromEntries(MOODS.map((m) => [m.id, m]));
+  const GROUPS = ['Como quer se sentir', 'Tipo de filme', 'De onde e de quando'];
+  const CLASH = [['sorrir', 'medo'], ['sorrir', 'chorar'], ['familia', 'medo'], ['familia', 'tensao'], ['aconch', 'medo'], ['aconch', 'tensao'], ['familia', 'anim'], ['classico', 'joia']];
+  const clash = (a, b) => CLASH.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
   const f = () => state.filter;
-  const filterOn = () => Object.keys(FILTER0).some((k) => f()[k]);
-  const genreOk = (ids = []) => {
-    if (f().genre && !ids.includes(Number(f().genre))) return false;
-    const m = MOODS[f().mood];
-    if (m) {
-      if (m.any && !m.any.some((g) => ids.includes(g))) return false;
-      if (m.all && !m.all.every((g) => ids.includes(g))) return false;
-      if (m.none && m.none.some((g) => ids.includes(g))) return false;
-    }
+  const moodsOn = () => f().moods.map((id) => MOOD[id]).filter(Boolean);
+  const filterOn = () => !!(f().dur || f().genre || f().vote || f().dec || f().country || f().lang || f().moods.length);
+  // x: {g, y, v, n, l, c, r, k} — c, r e k podem faltar (resultados de busca)
+  const moodOk = (m, x) => {
+    if (m.any && !m.any.some((g) => x.g.includes(g))) return false;
+    if (m.all && !m.all.every((g) => x.g.includes(g))) return false;
+    if (m.none && m.none.some((g) => x.g.includes(g))) return false;
+    if (m.vote && (x.v || 0) < m.vote) return false;
+    if (m.cnt && x.n != null && x.n < m.cnt) return false;
+    if (m.maxCnt && x.n != null && x.n > m.maxCnt) return false;
+    if (m.maxY && !(x.y && x.y <= m.maxY)) return false;
+    if (m.langs && !m.langs.includes(x.l)) return false;
+    if (m.country && x.c && !x.c.includes(m.country)) return false;
+    if (m.maxDur && x.r && x.r > m.maxDur) return false;
+    if (m.needKw && x.k && !m.needKw.some((k) => x.k.includes(k))) return false;
     return true;
+  };
+  // bônus para quem tem as palavras-chave do clima (não tira ninguém)
+  const kwBonus = (meta) => {
+    const ms = moodsOn();
+    if (!ms.length || !meta?.k) return 0;
+    const hits = ms.reduce((s, m) => s + (m.kw || []).filter((k) => meta.k.includes(k)).length, 0);
+    return Math.min(hits, 2) * 0.4;
   };
   const decOk = (y) => {
     if (!f().dec) return true;
     if (!y) return false;
-    if (f().dec === 'old') return y < 1950;
+    if (f().dec === 'old') return y < 1970;
     const d = Number(f().dec);
     return y >= d && y < d + 10;
   };
-  // Para resultados de busca do TMDB (não têm duração nem país)
-  const passesQuick = (m) => genreOk(m.genre_ids) && (!f().vote || (m.vote_average || 0) >= f().vote)
-    && decOk(yearOf(m.release_date)) && (!f().lang || m.original_language === f().lang);
+  // Para resultados de busca do TMDB (não têm duração, país nem palavras-chave)
+  const passesQuick = (m) => {
+    const x = { g: m.genre_ids || [], y: yearOf(m.release_date), v: m.vote_average || 0, n: m.vote_count ?? null, l: m.original_language };
+    return (!f().genre || x.g.includes(Number(f().genre))) && (!f().vote || x.v >= f().vote) && decOk(x.y)
+      && (!f().lang || x.l === f().lang) && moodsOn().every((md) => moodOk(md, x));
+  };
   // Para filmes com dados completos
   const passes = (meta) => {
     if (!meta) return !filterOn();
     if (f().dur && !(meta.r && meta.r <= f().dur)) return false;
-    if (!genreOk(meta.g)) return false;
+    if (f().genre && !meta.g.includes(Number(f().genre))) return false;
     if (f().vote && meta.v < f().vote) return false;
     if (!decOk(meta.y)) return false;
-    if (f().country && !meta.c.includes(f().country)) return false;
+    if (f().country && !(meta.c || []).includes(f().country)) return false;
     if (f().lang && meta.l !== f().lang) return false;
-    return true;
+    return moodsOn().every((md) => moodOk(md, { ...meta, n: meta.n ?? null }));
   };
+  // A busca no TMDB usa o clima mais restrito; o app confere o outro depois
+  const strict = (m) => (m.needKw ? 4 : 0) + (m.all ? 3 : 0) + (m.country || m.langs || m.maxY ? 2 : 0) + (m.any ? 1 : 0);
   const filterParams = () => {
-    const m = MOODS[f().mood];
-    let withG = '';
-    if (f().genre) withG = [f().genre, ...(m?.all || [])].join(',');
-    else if (m) withG = m.all ? m.all.join(',') : m.any.join('|');
+    const ms = [...moodsOn()].sort((a, b) => strict(b) - strict(a));
+    const main = ms[0];
+    const all = [...new Set([...ms.flatMap((m) => m.all || []), ...(f().genre ? [Number(f().genre)] : [])])];
+    const withG = all.length ? all.join(',') : main?.any ? main.any.join('|') : '';
+    const none = [...new Set(ms.flatMap((m) => m.none || []))];
+    const top = (k) => Math.max(0, ...ms.map((m) => m[k] || 0));
+    const low = (k) => Math.min(Infinity, ...ms.map((m) => m[k] || Infinity));
+    const vote = Math.max(f().vote || 0, top('vote'));
+    const cnt = Math.max(f().vote ? 100 : 0, top('cnt'));
+    const maxCnt = low('maxCnt');
+    const maxY = low('maxY');
     const dec = f().dec;
+    let lte = dec === 'old' ? '1969-12-31' : dec ? `${Number(dec) + 9}-12-31` : '';
+    if (maxY < Infinity && (!lte || Number(lte.slice(0, 4)) > maxY)) lte = `${maxY}-12-31`;
+    const langs = ms.find((m) => m.langs)?.langs;
+    const needKw = ms.find((m) => m.needKw)?.needKw;
+    const dur = Math.min(f().dur || Infinity, low('maxDur'));
     return {
-      'with_runtime.lte': f().dur || '',
-      'with_runtime.gte': f().dur ? 1 : '',
+      'with_runtime.lte': dur < Infinity ? dur : '',
+      'with_runtime.gte': dur < Infinity ? 1 : '',
       with_genres: withG,
-      without_genres: m?.none?.join(',') || '',
-      'vote_average.gte': f().vote || '',
-      'vote_count.gte': f().vote ? 100 : '',
+      without_genres: none.join(','),
+      'vote_average.gte': vote || '',
+      'vote_count.gte': cnt || '',
+      'vote_count.lte': maxCnt < Infinity ? maxCnt : '',
       'primary_release_date.gte': dec && dec !== 'old' ? `${dec}-01-01` : '',
-      'primary_release_date.lte': dec === 'old' ? '1949-12-31' : dec ? `${Number(dec) + 9}-12-31` : '',
-      with_origin_country: f().country || '',
-      with_original_language: f().lang || '',
+      'primary_release_date.lte': lte,
+      with_origin_country: f().country || ms.find((m) => m.country)?.country || '',
+      with_original_language: f().lang || (langs ? langs.join('|') : ''),
+      with_keywords: needKw ? needKw.join('|') : '',
     };
   };
   const withFilter = (t) => (filterOn() ? 'Com esses filtros, ' + t.charAt(0).toLowerCase() + t.slice(1) : t);
@@ -413,7 +472,7 @@
     for (const it of items) uniq.set(keyOf(it.name, it.year), it);
     const need = [...uniq.entries()].filter(([k]) => {
       const c = cache.search[k];
-      return !(c === 0 || (c && cache.meta[c.id] && 'l' in cache.meta[c.id]));
+      return !(c === 0 || (c && cache.meta[c.id] && 'k' in cache.meta[c.id]));
     });
     let done = uniq.size - need.length;
     progress(done, uniq.size);
@@ -486,10 +545,11 @@
 
   // ---------- as três recomendações ----------
   const rec = {
-    watchlist: { all: [], list: [], i: -1, total: 0, sig: '' },
+    watchlist: { all: [], list: [], i: -1, total: 0, sig: '', seen: new Set() },
     trending: { list: [], i: -1 },
     foryou: { list: [], ranked: [], i: -1, scanned: 0 },
   };
+  const avoid = new Set(); // filmes que não devem voltar agora (os que estavam nos cartões)
   const dataSig = () => JSON.stringify([state.off ? 'off' : provIds(), duoOn(), state.lb?.at, state.partner?.lb?.at, diaryActive() && state.diary.atualizado]);
 
   // Watchlist: descobre quais filmes servem (o filtro do dia é aplicado na hora de mostrar)
@@ -514,7 +574,7 @@
         if (m && !seenIds.has(m.id) && await fits(m.id)) found.push({ id: m.id, owners: item.owners, meta: await metaOf(m.id) });
         progress(`Olhando ${duoOn() ? 'as watchlists' : 'sua watchlist'}: ${++done} de ${wl.length}…`);
       });
-      rec.watchlist = { all: found, list: [], i: -1, total: wl.length, sig, at: Date.now() };
+      rec.watchlist = { all: found, list: [], i: -1, total: wl.length, sig, at: Date.now(), seen: new Set() };
       if (!duoOn() && !state.off) await checkNews(found);
     })();
     wlPromise.sig = sig;
@@ -574,7 +634,7 @@
     }
     // 2) bem avaliados nos seus streamings, nos gêneros favoritos (ou nos do filtro)
     const extra = { sort_by: 'vote_average.desc', 'vote_count.gte': 300 };
-    if (!f().genre && !f().mood) {
+    if (!f().genre && !f().moods.length) {
       const top = Object.entries(p.gN).filter(([g, v]) => v > 0 && p.st.g[g].n >= 5).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([g]) => g);
       if (top.length) extra.with_genres = top.join('|');
     }
@@ -594,7 +654,7 @@
       c.meta = await metaOf(c.m.id);
       c.aff = affinity(p, c.m.genre_ids, c.meta);
       c.fit = c.rec + c.aff.total; // quanto combina com o gosto, sem contar a nota do público
-      c.score = c.fit + quality(c.m);
+      c.score = c.fit + quality(c.m) + kwBonus(c.meta);
       progress(`Escolhendo o melhor: ${++done} de ${list.length}…`);
     });
     list = list.filter((c) => c.fit > 0.4 && passes(c.meta)).sort((a, b) => b.score - a.score);
@@ -619,7 +679,7 @@
       if (fy.i + 1 >= fy.list.length) await fillForYou(fy.list.length + 1);
       if (fy.i + 1 >= fy.list.length) return null;
       const c = fy.list[++fy.i];
-      if (!isHidden(c.m.id) && !shownElsewhere('c-foryou', c.m.id)) return c;
+      if (!isHidden(c.m.id) && !shownElsewhere('c-foryou', c.m.id) && !avoid.has(c.m.id)) return c;
     }
   }
 
@@ -660,87 +720,145 @@
       : `Bem avaliado e parecido com os filmes que ${duoOn() ? 'vocês deram' : 'você deu'} nota alta.`;
   }
 
-  // ---------- desenho dos cartões ----------
+  // =====================================================================
+  // Telas (versão "com cara de app")
+  // =====================================================================
+  const ic = (id) => `<svg class="i"><use href="#${id}"/></svg>`;
+  const fmtDur = (r) => (r ? `${Math.floor(r / 60)}h${String(r % 60).padStart(2, '0')}` : '');
+  const TONES = ['#7d2b3b', '#2b4a6b', '#3a7a5a', '#8a6b3a', '#5a6b2b', '#2b6b6b', '#8a2b2b', '#5a2b6b'];
+  const tone = (id) => TONES[hash(String(id)) % TONES.length];
+  const ini = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+  const posterHtml = (path, title, size = 'w342') => (path
+    ? `<img class="poster" loading="lazy" alt="Pôster de ${esc(title)}" src="${IMG}${size}${esc(path)}">`
+    : `<div class="noposter">${esc(title)}</div>`);
+  const cardOf = { watchlist: 'c-watchlist', trending: 'c-trending', foryou: 'c-foryou' };
+  const filmBox = (cardId) => $(`#${cardId} .film`);
+  const setActs = (cardId, on) => { for (const b of $$(`#${cardId} .acts button`)) b.disabled = !on; };
+  const slim = (m) => ({ title: m.title, original_title: m.original_title, release_date: m.release_date });
+  const cur = {}; // o que está em cada cartão agora: {id, why, rec, m}
+
+  // ---------- "Sugestões de hoje": ficam iguais até o João atualizar ----------
+  const todaySig = () => JSON.stringify([state.filter, state.off ? 'off' : state.providers.map((p) => p.id).sort((a, b) => a - b), duoOn(), state.lb?.at || 0, duoOn() ? state.partner?.lb?.at || 0 : 0]);
+  function saveToday(k, pick) {
+    const h = LS.get('hoje', null);
+    if (!h || h.sig !== todaySig()) return;
+    h.cards[k] = pick;
+    LS.set('hoje', h);
+  }
+
   function pickTrailer(videos) {
     const yt = (videos?.results || []).filter((v) => v.site === 'YouTube' && /^[\w-]{6,20}$/.test(v.key));
     const rank = (v) => (v.type === 'Trailer' ? 0 : v.type === 'Teaser' ? 1 : 2) + (v.iso_639_1 === 'pt' ? 0 : 0.5) + (v.official ? 0 : 0.2);
     return yt.sort((a, b) => rank(a) - rank(b))[0]?.key || '';
   }
 
-  async function renderFilm(cardId, id, why, opts = {}) {
-    const box = $(`#${cardId} .film`);
+  // Tudo o que um cartão precisa de um filme
+  async function filmData(id) {
     const [d, w, on, meta] = await Promise.all([
       tmdb(`/movie/${id}`, { language: 'pt-BR', append_to_response: 'videos', include_video_language: 'pt,en,null' }),
       providersOf(id),
       availOn(id),
       metaOf(id),
     ]);
-    if (!d) { box.innerHTML = '<p class="empty">Não consegui carregar esse filme. Toque em ver outro.</p>'; return; }
-    const y = yearOf(d.release_date);
-    const info = [d.runtime ? `${Math.floor(d.runtime / 60)}h${String(d.runtime % 60).padStart(2, '0')}` : '', (d.genres || []).slice(0, 2).map((g) => g.name).join(', ')].filter(Boolean).join(' · ');
-    const trailer = pickTrailer(d.videos);
-    const pred = predict(meta, opts.rec || 0);
-    let whereHtml;
+    if (!d) return null;
+    const logo = (p) => (p.logo ? `<img alt="" src="${IMG}w92${esc(p.logo)}">` : '');
     let whereText;
+    let pills;
     if (state.off) {
-      whereText = w.shop.length ? `Para alugar ou comprar em ${listNames(w.shop.slice(0, 4))}` : 'Só em mídia física (DVD ou Blu-ray)';
-      whereHtml = w.shop.length
-        ? `<p class="where"><span>Fora dos streamings. Para alugar ou comprar em: <b>${esc(listNames(w.shop.slice(0, 4)))}</b>.</span></p>`
-        : '<p class="where"><span>Não está em streaming nem em loja digital no Brasil. Vale procurar em mídia física (DVD ou Blu-ray).</span></p>';
+      whereText = w.shop.length ? `Para alugar ou comprar em ${listNames(w.shop.slice(0, 3))}` : 'Só em mídia física (DVD ou Blu-ray)';
+      pills = `<span class="pill">${ic('i-store')}${esc(w.shop.length ? 'Alugar ou comprar: ' + listNames(w.shop.slice(0, 2)) : 'Mídia física (DVD ou Blu-ray)')}</span>`;
     } else if (on.length) {
       whereText = `Está ${on.length === 1 ? 'no' : 'em'} ${listNames(on.map((p) => p.name))}`;
-      whereHtml = `<p class="where">${on.map((p) => (p.logo ? `<img alt="" src="${IMG}w92${esc(p.logo)}">` : '')).join('')}<span>Disponível ${on.length === 1 ? 'no' : 'em'} <b>${esc(listNames(on.map((p) => p.name)))}</b></span></p>`;
+      pills = on.map((p) => `<span class="pill">${logo(p)}${esc(p.name)}</span>`).join('');
     } else {
       whereText = await whereLabel(id);
-      whereHtml = `<p class="where"><span>${esc(whereText)}.</span></p>`;
+      pills = `<span class="pill">${esc(whereText)}</span>`;
     }
-    box.dataset.id = id;
-    box.dataset.title = d.title;
-    box.dataset.year = y || '';
-    box.dataset.where = whereText;
-    box.innerHTML = `
-      ${d.poster_path ? `<img class="poster" alt="Pôster de ${esc(d.title)}" src="${IMG}w500${esc(d.poster_path)}">` : '<div class="poster none">Sem pôster</div>'}
-      <div>
-        <h3>${esc(d.title)}${y ? ` <span class="year">(${y})</span>` : ''}</h3>
+    return { d, w, on, meta, y: yearOf(d.release_date), whereText, pills, trailer: pickTrailer(d.videos) };
+  }
+  const setData = (box, id, x) => { box.dataset.id = id; box.dataset.title = x.d.title; box.dataset.year = x.y || ''; box.dataset.where = x.whereText; };
+  function quickHtml(id, x, compact) {
+    const link = /^https:\/\//.test(x.w.link) && (x.on.length || x.w.shop.length || x.w.sn.length) ? x.w.link : '';
+    return `<div class="quick">
+      ${x.trailer ? `<button type="button" class="press" data-yt="${esc(x.trailer)}">${ic('i-play')}Trailer</button>` : ''}
+      ${link ? `<a class="press" href="${esc(link)}" target="_blank" rel="noopener">${ic(state.off ? 'i-store' : 'i-tv')}Onde assistir</a>` : ''}
+      ${compact ? '' : `<a class="press" href="https://letterboxd.com/tmdb/${encodeURIComponent(id)}/" target="_blank" rel="noopener">${ic('i-lb')}Letterboxd</a>`}
+      <button type="button" class="press share">${ic('i-share')}Enviar</button></div>`;
+  }
+  const predHtml = (meta, r) => {
+    const p = predict(meta, r);
+    return p ? `<span class="pill pred">${duoOn() ? 'Vocês dariam' : 'Você daria'} <span class="stars">${stars(p)}</span></span>` : '';
+  };
+
+  async function renderFilm(cardId, id, why, opts = {}) {
+    const box = filmBox(cardId);
+    const x = await filmData(id);
+    if (!x) { emptyCard(cardId, 'Não consegui carregar esse filme. Toque em "Sortear outro".'); return; }
+    const { d, meta, y } = x;
+    const info = [y, fmtDur(d.runtime), (d.genres || []).slice(0, 2).map((g) => g.name).join(', ')].filter(Boolean).join(' · ');
+    setData(box, id, x);
+    box.innerHTML = `<div class="top">${posterHtml(d.poster_path, d.title)}<div>
+        <h3>${esc(d.title)}</h3>
         ${d.original_title && d.original_title !== d.title ? `<p class="orig">${esc(d.original_title)}</p>` : ''}
-      </div>
-      ${info ? `<p class="meta">${esc(info)}</p>` : ''}
-      <p class="why">${esc(why)}</p>
-      ${pred ? `<p class="pred">${duoOn() ? 'Vocês provavelmente dariam' : 'Você provavelmente daria'} <b>${stars(pred)}</b></p>` : ''}
-      ${whereHtml}
-      ${trailer ? `<button type="button" class="trailer-btn" data-yt="${esc(trailer)}">▶ Ver trailer</button>` : ''}
-      ${d.overview ? `<p class="plot">${esc(d.overview)}</p>` : ''}
-      <div class="links">
-        ${/^https:\/\//.test(w.link) && (on.length || w.shop.length || w.sn.length) ? `<a href="${esc(w.link)}" target="_blank" rel="noopener">Onde assistir</a>` : ''}
-        <a href="https://letterboxd.com/tmdb/${encodeURIComponent(id)}/" target="_blank" rel="noopener">Ver no Letterboxd</a>
-        <button type="button" class="share">Compartilhar</button>
-      </div>`;
+        <div class="meta">${esc(info)}</div>
+        <div class="pills">${x.pills}${predHtml(meta, opts.rec || 0)}</div></div></div>
+      <div class="why">${ic(cardId === 'c-foryou' ? 'i-spark' : cardId === 'c-trending' ? 'i-fire' : 'i-lb')}<span>${esc(why)}</span></div>
+      ${d.overview ? `<details><summary>Sinopse</summary><p>${esc(d.overview)}</p></details>` : ''}
+      ${quickHtml(id, x)}`;
+  }
+  async function put(k, pick) {
+    filmBox(cardOf[k]).dataset.id = pick.id; // reserva já, para outro cartão não pegar o mesmo filme
+    await renderFilm(cardOf[k], pick.id, pick.why, { rec: pick.rec });
+    cur[k] = pick;
+    saveToday(k, pick);
   }
 
-  const wait = (cardId, text) => { const b = $(`#${cardId} .film`); delete b.dataset.id; b.innerHTML = `<p class="wait">${esc(text)}</p>`; };
-  const empty = (cardId, text) => { const b = $(`#${cardId} .film`); delete b.dataset.id; b.innerHTML = `<p class="empty">${esc(text)}</p>`; };
+  const SK = `<div class="top"><div class="sk" style="aspect-ratio:2/3;border-radius:12px"></div><div><div class="sk" style="height:22px;width:85%"></div><div class="sk sk-line" style="width:60%"></div><div class="sk sk-line" style="width:45%;height:24px;border-radius:999px"></div></div></div><div style="padding:12px 14px 0"><div class="sk" style="height:56px;border-radius:12px"></div></div>`;
+  function wait(cardId, text) {
+    const b = filmBox(cardId);
+    const s = b.querySelector('.loading-note span');
+    if (s && !b.dataset.id) { s.textContent = text; return; }
+    delete b.dataset.id;
+    b.innerHTML = `<div class="loading"><p class="loading-note"><span>${esc(text)}</span></p></div>${SK}`;
+  }
+  function emptyExtra() {
+    const ms = moodsOn();
+    if (ms.length === 2) return `<div class="opts">${ms.map((m) => `<button type="button" class="btn ghost press" data-only-mood="${m.id}">Só ${esc(m.n)}</button>`).join('')}</div>`;
+    return filterOn() ? '<button type="button" class="btn ghost press" data-clear-all>Tirar os filtros</button>' : '';
+  }
+  function emptyCard(cardId, text, extra = '') {
+    const b = filmBox(cardId);
+    delete b.dataset.id;
+    b.innerHTML = `<div class="empty"><p>${esc(text)}</p>${extra}</div>`;
+  }
+  function putEmpty(k, text) {
+    emptyCard(cardOf[k], text, emptyExtra());
+    delete cur[k];
+    saveToday(k, { empty: text });
+  }
   const wlName = () => (duoOn() ? 'das watchlists de vocês' : 'da sua watchlist');
 
+  // ---------- os três cartões ----------
   async function showWatchlist(chosen) {
     const w = rec.watchlist;
+    w.seen ||= new Set();
     const ok = w.all.filter((x) => !isHidden(x.id) && passes(x.meta) && !shownElsewhere('c-watchlist', x.id));
-    let it;
-    if (chosen) it = w.all.find((x) => x.id === chosen);
+    let it = chosen ? w.all.find((x) => x.id === chosen) : null;
     if (!it) {
       if (!ok.length) {
-        if (!w.total) return empty('c-watchlist', duoOn() ? 'As watchlists de vocês estão vazias no .zip.' : 'Sua watchlist está vazia no arquivo do Letterboxd.');
-        return empty('c-watchlist', withFilter(state.off
+        if (!w.total) return putEmpty('watchlist', duoOn() ? 'As watchlists de vocês estão vazias no .zip.' : 'Sua watchlist está vazia no arquivo do Letterboxd.');
+        return putEmpty('watchlist', withFilter(state.off
           ? `Todos os filmes ${wlName()} estão em algum streaming agora.`
           : `Nenhum filme ${wlName()} está ${noPrefix()}${pname()} agora.`));
       }
       // sorteia sem repetir até passar por todos
-      if (!w.list.length || w.i + 1 >= w.list.length || w.list.some((x) => !ok.includes(x))) {
-        const last = w.list[w.i];
-        w.list = shuffle([...ok]);
-        if (w.list.length > 1 && w.list[0] === last) w.list.push(w.list.shift());
-        w.i = -1;
-      }
-      it = w.list[++w.i];
+      let pool1 = ok.filter((x) => !avoid.has(x.id));
+      if (!pool1.length) pool1 = ok;
+      let fresh = pool1.filter((x) => !w.seen.has(x.id));
+      if (!fresh.length) { w.seen.clear(); fresh = pool1; }
+      it = fresh[Math.floor(Math.random() * fresh.length)];
+      w.seen.add(it.id);
     }
     const n = Math.max(ok.length, 1);
     let why = n === 1
@@ -748,7 +866,7 @@
       : `Sorteado entre ${n} filmes ${wlName()} que ${isWhere(true)}${filterOn() ? ' com esses filtros' : ''}.`;
     if (chosen) why = `Escolhido por você entre os filmes ${wlName()}.`;
     if (duoOn()) why += it.owners.length > 1 ? ' Está na lista dos dois!' : it.owners[0] === 'eu' ? ' Está na sua lista.' : ` Está na lista de ${partnerName()}.`;
-    await renderFilm('c-watchlist', it.id, why);
+    await put('watchlist', { id: it.id, why });
   }
 
   async function showTrending(chosen) {
@@ -756,22 +874,26 @@
     const ok = t.list.filter((m) => !isHidden(m.id) && !shownElsewhere('c-trending', m.id));
     let m = chosen ? t.list.find((x) => x.id === chosen) : null;
     if (!m) {
-      if (!ok.length) return empty('c-trending', withFilter(`Não achei filme em alta ${inWhere()} que ${duoOn() ? 'vocês ainda não viram' : 'você ainda não viu'}.`));
-      const cur = t.list[t.i];
-      let k = cur ? ok.indexOf(cur) + 1 : 0;
-      if (k >= ok.length || k < 0) k = 0;
-      m = ok[k];
+      if (!ok.length) return putEmpty('trending', withFilter(`Não achei filme em alta ${inWhere()} que ${duoOn() ? 'vocês ainda não viram' : 'você ainda não viu'}.`));
+      const cand = ok.filter((x) => !avoid.has(x.id));
+      const use = cand.length ? cand : ok;
+      m = use.find((x) => t.list.indexOf(x) > t.i) || use[0];
     }
     t.i = t.list.indexOf(m);
     const where = state.providers.length === 1 ? `do ${pname()}` : 'entre os seus streamings';
-    await renderFilm('c-trending', m.id, state.off
-      ? 'Está entre os filmes mais populares agora e não está em nenhum streaming no Brasil.'
-      : `É o ${m.rank}º filme mais popular ${where} agora.`);
+    await put('trending', {
+      id: m.id,
+      m: slim(m),
+      why: state.off
+        ? 'Está entre os filmes mais populares agora e não está em nenhum streaming no Brasil.'
+        : `É o ${m.rank}º filme mais popular ${where} agora${moodsOn().length ? ' com esse clima' : ''}.`,
+    });
   }
 
   async function showForYou(chosen) {
     const fy = rec.foryou;
-    if (fy.none) return empty('c-foryou', 'Para essa sugestão eu preciso das notas. Envie a exportação completa do Letterboxd.');
+    if (fy.none) return putEmpty('foryou', 'Para essa sugestão eu preciso das notas. Envie a exportação completa do Letterboxd.');
+    if (fy.failed) return putEmpty('foryou', 'Não consegui montar essa sugestão agora. Toque em atualizar para tentar de novo.');
     let c = chosen ? fy.list.find((x) => x.m.id === chosen) : null;
     if (c) fy.i = fy.list.indexOf(c);
     else {
@@ -779,21 +901,179 @@
       c = await nextForYou();
       if (!c) {
         const ok = fy.list.filter((x) => !isHidden(x.m.id) && !shownElsewhere('c-foryou', x.m.id));
-        if (!ok.length) return empty('c-foryou', withFilter(`Não achei nada ${inWhere()} que combine de verdade com ${duoOn() ? 'o gosto de vocês' : 'o seu gosto'}.`));
+        if (!ok.length) return putEmpty('foryou', withFilter(`Não achei nada ${inWhere()} que combine de verdade com ${duoOn() ? 'o gosto de vocês' : 'o seu gosto'}.`));
         c = ok[0]; fy.i = fy.list.indexOf(c); // acabou a lista: volta ao começo
       }
     }
-    await renderFilm('c-foryou', c.m.id, await whyForYou(c), { rec: c.rec });
+    await put('foryou', { id: c.m.id, m: slim(c.m), why: await whyForYou(c), rec: c.rec });
+  }
+  const shows = { watchlist: showWatchlist, trending: showTrending, foryou: showForYou };
+
+  function setTitles() {
+    const off = state.off ? ', fora dos streamings' : '';
+    $('#c-watchlist .kind span').textContent = (duoOn() ? 'Das watchlists de vocês' : 'Da sua watchlist') + off;
+    $('#c-trending .kind span').textContent = state.off ? 'Em alta, fora dos streamings' : state.providers.length === 1 ? `Em alta no ${state.providers[0].name}` : 'Em alta nos seus streamings';
+    $('#c-foryou .kind span').textContent = (duoOn() ? 'Vocês devem gostar' : 'Você deve gostar') + off;
+    const ps = state.providers.map((p) => p.name);
+    $('#where-sub').textContent = state.off ? 'Fora dos streamings' : ps.length > 3 ? `${ps.length} streamings` : listNames(ps);
+  }
+  function drawWho() {
+    const b = $('#who-btn');
+    b.hidden = !state.partner?.lb;
+    if (b.hidden) return;
+    b.classList.toggle('on', duoOn());
+    b.innerHTML = `<span class="av">J</span>${duoOn() ? `<span class="av">${esc(ini(partnerName()))}</span>` : ''}<span>${duoOn() ? 'Com ' + esc(partnerName()) : 'Só eu'}</span>${ic('i-down')}`;
+    b.setAttribute('aria-label', duoOn() ? `Sugestões para você e ${partnerName()}. Toque para ver só as suas.` : `Sugestões só para você. Toque para incluir ${partnerName()}.`);
   }
 
-  const shows = { watchlist: showWatchlist, trending: showTrending, foryou: showForYou };
-  const cardOf = { watchlist: 'c-watchlist', trending: 'c-trending', foryou: 'c-foryou' };
+  // ---------- montar as sugestões ----------
+  let running = false;
+  let runAgain = false;
+  let listsSig = '';
+  let listsP = null;
+  function ensureLists() {
+    const sig = todaySig();
+    if (listsSig === sig && listsP) return listsP;
+    listsSig = sig;
+    listsP = (async () => {
+      buildSeen();
+      const taste = await getTaste().then((t) => { curTaste = t; if (t) moodOrderFrom(t.p); return t; }).catch(() => null);
+      rec.trending = { list: [], i: -1 };
+      await Promise.all([
+        buildWatchlist().catch(() => {}),
+        buildTrending().catch(() => {}),
+        buildForYou(() => {}, taste).catch(() => { rec.foryou = { list: [], ranked: [], i: -1, scanned: 0, failed: true }; }),
+      ]);
+    })();
+    return listsP;
+  }
 
-  // ---------- lista de mais opções ----------
+  async function run() {
+    if (running) { runAgain = true; return; }
+    if (onbStep()) { showOnboarding(); return; }
+    running = true;
+    const rb = $('#refresh');
+    rb.disabled = true;
+    rb.classList.add('spin');
+    avoid.clear();
+    for (const k of Object.keys(cardOf)) { const id = filmBox(cardOf[k]).dataset.id; if (id) avoid.add(Number(id)); }
+    setTitles();
+    drawWho();
+    const sig = todaySig();
+    LS.set('hoje', { sig, cards: {}, at: Date.now() });
+    for (const k of Object.keys(cardOf)) { wait(cardOf[k], 'Carregando…'); setActs(cardOf[k], false); delete cur[k]; }
+    buildSeen();
+    rec.trending = { list: [], i: -1 };
+    rec.foryou = { list: [], ranked: [], i: -1, scanned: 0, failed: true };
+    const pTaste = getTaste((t) => wait('c-foryou', t)).then((t) => { curTaste = t; if (t) moodOrderFrom(t.p); return t; }).catch(() => null);
+    const bW = buildWatchlist((t) => wait('c-watchlist', t));
+    const bT = buildTrending();
+    const bF = pTaste.then((t) => buildForYou((x) => wait('c-foryou', x), t));
+    listsSig = sig;
+    listsP = Promise.allSettled([bW, bT, bF]);
+    const show = async (k, build, after = [], before = null) => {
+      const id = cardOf[k];
+      try {
+        await build;
+        await Promise.allSettled([pTaste, ...after]); // espera os outros cartões para não repetir filme
+        if (before) await before().catch(() => {});
+        await shows[k]();
+      } catch (e) {
+        emptyCard(id, e.message || 'Algo deu errado. Toque em atualizar para tentar de novo.');
+      }
+      setActs(id, true);
+    };
+    const sW = show('watchlist', bW);
+    const sT = show('trending', bT, [sW]); // um cartão de cada vez, para não repetir filme
+    await Promise.all([sW, sT, show('foryou', bF, [sW, sT])]);
+    await pickDaily().catch(() => {}); // depois dos cartões: o filme do dia não tira o único filme de "Pra você"
+    avoid.clear();
+    rb.disabled = false;
+    rb.classList.remove('spin');
+    running = false;
+    drawNews();
+    discSig = '';
+    if (!$('#s-descobrir').hidden) runDiscoveries();
+    if (runAgain) { runAgain = false; refreshIfChanged(); }
+  }
+
+  // Abre o app: mostra as sugestões guardadas; só troca o cartão cujo filme foi visto ou escondido
+  async function restoreOrRun() {
+    const h = LS.get('hoje', null);
+    if (!h || h.sig !== todaySig()) return run();
+    setTitles();
+    drawWho();
+    for (const k of Object.keys(cardOf)) { wait(cardOf[k], 'Carregando…'); setActs(cardOf[k], false); }
+    buildSeen();
+    const t = await getTaste((x) => wait('c-foryou', x)).catch(() => null);
+    curTaste = t;
+    if (t) moodOrderFrom(t.p);
+    buildSeen();
+    const daily = LS.get('daily', null);
+    const dailyOk = daily && daily.date === todayStr() && !isHidden(daily.id) && !seenIds.has(daily.id);
+    if (dailyOk) renderDaily(daily);
+    const bad = [];
+    await Promise.all(Object.keys(cardOf).map(async (k) => {
+      const c = h.cards[k];
+      const id = cardOf[k];
+      if (!c) { bad.push(k); return; }
+      if (c.empty) { emptyCard(id, c.empty, emptyExtra()); setActs(id, true); return; }
+      if (isHidden(c.id) || seenIds.has(c.id) || (c.m && isSeen({ id: c.id, ...c.m }))) { bad.push(k); return; }
+      try { await renderFilm(id, c.id, c.why, { rec: c.rec }); cur[k] = c; } catch { bad.push(k); return; }
+      setActs(id, true);
+    }));
+    drawNews();
+    if (!bad.length && dailyOk) { ensureLists().catch(() => {}); return; } // prepara o "Sortear outro" em segundo plano
+    for (const k of bad) wait(cardOf[k], 'Trocando por outro…');
+    await ensureLists().catch(() => {});
+    for (const k of bad) {
+      try { await shows[k](); } catch (e) { emptyCard(cardOf[k], e.message); }
+      setActs(cardOf[k], true);
+    }
+    if (!dailyOk) await pickDaily().catch(() => {});
+  }
+
+  function refreshIfChanged() {
+    if (!started || onbStep()) return;
+    setTitles();
+    drawWho();
+    drawSettings();
+    drawFilterBar();
+    const h = LS.get('hoje', null);
+    if (!h || h.sig !== todaySig()) run();
+  }
+
+  // "Sortear outro" e "Não quero ver"
+  async function cardAction(k, hide) {
+    const id = cardOf[k];
+    const box = filmBox(id);
+    const prevId = box.dataset.id ? Number(box.dataset.id) : null;
+    if (hide) {
+      if (!prevId) return;
+      const prev = cur[k];
+      state.hidden[prevId] = { t: box.dataset.title, y: box.dataset.year };
+      LS.set('hidden', state.hidden);
+      toast(`"${box.dataset.title}" não vai mais aparecer.`, async () => {
+        delete state.hidden[prevId];
+        LS.set('hidden', state.hidden);
+        drawSettings();
+        if (prev) { setActs(id, false); wait(id, 'Voltando…'); try { await put(k, prev); } catch (e) { emptyCard(id, e.message); } setActs(id, true); }
+      });
+      drawSettings();
+    }
+    setActs(id, false);
+    if (prevId) avoid.add(prevId);
+    wait(id, 'Procurando outro…');
+    try { await ensureLists(); await shows[k](); } catch (e) { emptyCard(id, e.message); }
+    if (prevId) avoid.delete(prevId);
+    setActs(id, true);
+  }
+
+  // ---------- mais opções ----------
   async function optionsFor(k) {
     const cardId = cardOf[k];
-    const cur = $(`#${cardId} .film`).dataset.id;
-    const okId = (id) => !isHidden(id) && String(id) !== cur && !shownElsewhere(cardId, id);
+    const curId = filmBox(cardId).dataset.id;
+    const okId = (id) => !isHidden(id) && String(id) !== curId && !shownElsewhere(cardId, id);
     let items = [];
     if (k === 'watchlist') items = rec.watchlist.all.filter((x) => okId(x.id) && passes(x.meta)).map((x) => ({ id: x.id, rec: 0 }));
     if (k === 'trending') items = rec.trending.list.filter((m) => okId(m.id)).map((m) => ({ id: m.id, rec: 0 }));
@@ -805,34 +1085,9 @@
     return out.filter((x) => x.meta).slice(0, 10);
   }
 
-  async function toggleOptions(k, btn) {
-    const box = $(`#${cardOf[k]} .more`);
-    if (!box.hidden) { closeOptions(k); return; }
-    box.hidden = false;
-    btn.setAttribute('aria-expanded', 'true');
-    btn.textContent = 'Fechar opções';
-    box.innerHTML = '<p class="wait">Carregando opções…</p>';
-    try {
-      const list = await optionsFor(k);
-      box.innerHTML = list.length
-        ? list.map((x) => `<button type="button" class="opt" data-k="${k}" data-id="${x.id}">
-            ${x.meta.p ? `<img alt="" src="${IMG}w185${esc(x.meta.p)}">` : '<span class="noimg"></span>'}
-            <span>${esc(x.meta.t)}</span><small>${x.meta.y || ''}${x.pred ? ' · ' + stars(x.pred) : ''}</small>
-          </button>`).join('')
-        : '<p class="empty">Não há outras opções agora.</p>';
-    } catch (e) { box.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
-  }
-  function closeOptions(k) {
-    const card = $(`#${cardOf[k]}`);
-    card.querySelector('.more').hidden = true;
-    const b = card.querySelector('.opts');
-    b.setAttribute('aria-expanded', 'false');
-    b.textContent = 'Ver mais opções';
-  }
-
   // ---------- compartilhar ----------
   async function share(box) {
-    const { title, year, where, id } = box.dataset;
+    const { title, year, where, id } = box?.dataset || {};
     if (!id) return;
     const url = `https://letterboxd.com/tmdb/${id}/`;
     const text = `Bora assistir ${title}${year ? ` (${year})` : ''}? ${where}.`;
@@ -843,11 +1098,12 @@
     window.open(`https://wa.me/?text=${encodeURIComponent(text + ' ' + url)}`, '_blank', 'noopener');
   }
 
-  // ---------- filme do dia ----------
+  // ---------- filme do dia (versão compacta, no topo) ----------
   async function pickDaily() {
     const today = todayStr();
     const saved = LS.get('daily', null);
     if (saved && saved.date === today && !seenIds.has(saved.id) && !isHidden(saved.id)) return renderDaily(saved);
+    if (rec.foryou.none || rec.foryou.failed) return;
     await fillForYou(8);
     const cands = rec.foryou.list.filter((c) => !isHidden(c.m.id) && !shownElsewhere('c-daily', c.m.id)).slice(0, 5);
     if (!cands.length) return;
@@ -856,32 +1112,95 @@
     LS.set('daily', d);
     await renderDaily(d);
   }
-  async function renderDaily(d) {
-    $('#c-daily').hidden = false;
-    try { await renderFilm('c-daily', d.id, d.why, { rec: d.rec }); } catch { $('#c-daily').hidden = true; }
+  async function renderDaily(dd) {
+    const box = filmBox('c-daily');
+    try {
+      const x = await filmData(dd.id);
+      if (!x) { $('#c-daily').hidden = true; return; }
+      const { d, meta, y } = x;
+      const dir = meta?.d?.[0]?.[1];
+      setData(box, dd.id, x);
+      box.innerHTML = `${posterHtml(d.poster_path, d.title, 'w185')}<div>
+        <div class="label">Filme do dia</div><h3>${esc(d.title)}</h3>
+        <div class="muted small">${esc([y, fmtDur(d.runtime), dir].filter(Boolean).join(' · '))}</div>
+        <p class="why">${esc(dd.why)}</p>
+        <div class="row wide">${x.pills}${predHtml(meta, dd.rec || 0)}</div>
+        ${quickHtml(dd.id, x, true)}</div>`;
+      $('#c-daily').hidden = false;
+    } catch { $('#c-daily').hidden = true; }
   }
 
-  // ---------- mais descobertas ----------
-  const miniRow = (id, m, line) => `<div class="mini">${m.p ? `<img alt="" src="${IMG}w154${esc(m.p)}">` : '<div class="noimg"></div>'}<div>
-      <b>${esc(m.t)}</b>${m.y ? ` <span class="muted">(${m.y})</span>` : ''}
-      <p>${esc(line)}</p>
-      <a href="https://letterboxd.com/tmdb/${encodeURIComponent(id)}/" target="_blank" rel="noopener">Ver no Letterboxd</a>
-    </div></div>`;
-  const bWait = (id, t) => { $(`#${id} .bbody`).innerHTML = `<p class="wait">${esc(t)}</p>`; };
-  const bEmpty = (id, t) => { $(`#${id} .bbody`).innerHTML = `<p class="empty">${esc(t)}</p>`; };
-  let discToken = 0;
+  // ---------- aviso: chegou da sua watchlist ----------
+  async function checkNews(found) {
+    const sig = state.providers.map((p) => p.id).sort().join('|');
+    const prev = LS.get('wlavail', null);
+    LS.set('wlavail', { sig, ids: found.map((x) => x.id) });
+    if (!prev || prev.sig !== sig) return; // primeira vez ou streamings mudaram: só guarda
+    const fresh = found.filter((x) => !prev.ids.includes(x.id) && !isHidden(x.id)).map((x) => x.id);
+    if (!fresh.length) return;
+    const ch = LS.get('chegou', { items: [] });
+    const now = Date.now();
+    ch.items = [...fresh.map((id) => ({ id, at: now })), ...(ch.items || []).filter((x) => !fresh.includes(x.id))].slice(0, 12);
+    ch.seen = false;
+    LS.set('chegou', ch);
+    drawNews();
+  }
+  const newsItems = () => (LS.get('chegou', null)?.items || []).filter((x) => !isHidden(x.id) && !seenIds.has(x.id) && Date.now() - x.at < 21 * DAY);
+  async function drawNews() {
+    const ch = LS.get('chegou', null);
+    const box = $('#news');
+    const items = newsItems();
+    if (!ch || ch.seen || !items.length || state.off || duoOn()) { box.hidden = true; return; }
+    const batch = items.filter((x) => x.at === items[0].at).slice(0, 3);
+    const names = await pool(batch, 3, async (x) => {
+      const [m, on] = await Promise.all([metaOf(x.id), availOn(x.id)]);
+      return m ? `${m.t}${on.length ? ` (${on[0].name})` : ''}` : null;
+    });
+    const list = names.filter(Boolean);
+    if (!list.length) { box.hidden = true; return; }
+    box.innerHTML = `<span class="dot">${ic('i-bell')}</span><p><b>Chegou da sua watchlist:</b> ${esc(listNames(list))}.</p><button type="button" class="icon-btn press" id="news-x" aria-label="Fechar aviso">${ic('i-x')}</button>`;
+    box.hidden = false;
+  }
+
+  // =====================================================================
+  // Descobrir
+  // =====================================================================
+  const miniBtn = (id, m, line) => `<button type="button" class="mini press" data-film="${id}" data-line="${esc(line)}">${posterHtml(m.p, m.t, 'w185')}<b>${esc(m.t)}</b><small>${esc(line)}</small></button>`;
+  const bWait = (id, t) => { $('#' + id).innerHTML = `<p class="bwait">${esc(t)}</p>`; };
+  const bEmpty = (id, t) => { $('#' + id).innerHTML = `<p class="rail-empty">${esc(t)}</p>`; };
+  let discTk = 0;
+  let discSig = '';
 
   function runDiscoveries() {
-    const tk = ++discToken;
-    $('#disc').hidden = false;
-    showDouble(true, tk).catch((e) => bEmpty('b-double', e.message));
+    if (onbStep()) return;
+    const sig = todaySig();
+    if (discSig === sig) return;
+    discSig = sig;
+    const tk = ++discTk;
+    bWait('b-double', 'Montando uma sessão dupla…');
+    bWait('b-filmo', 'Procurando os filmes dos seus diretores favoritos…');
+    bWait('b-cinema', 'Procurando estreias…');
+    drawNewsRail();
+    ensureLists().then(() => showDouble(true, tk)).catch((e) => bEmpty('b-double', e.message));
     loadFilmo(tk).catch((e) => bEmpty('b-filmo', e.message));
     loadCinema(tk).catch((e) => bEmpty('b-cinema', e.message));
   }
 
+  async function drawNewsRail() {
+    const items = state.off ? [] : newsItems();
+    if (!items.length) return bEmpty('b-news', state.off ? 'Esta parte só vale para quem marca streamings.' : 'Nada novo da sua watchlist nos últimos dias. Quando algo chegar, aparece aqui.');
+    const rows = await pool(items.slice(0, 8), 4, async (x) => {
+      const [m, on] = await Promise.all([metaOf(x.id), availOn(x.id)]);
+      return m && on.length ? miniBtn(x.id, m, `Chegou ${on.length === 1 ? 'no' : 'em'} ${listNames(on.map((p) => p.name))}`) : '';
+    });
+    const html = rows.join('');
+    if (!html) return bEmpty('b-news', 'Nada novo da sua watchlist nos últimos dias.');
+    $('#b-news').innerHTML = `<div class="rail">${html}</div>`;
+  }
+
   // Sessão dupla: um filme que combina com você + um que "conversa" com ele
   const dbl = { i: -1, recs: new Map() };
-  async function showDouble(reset, tk = discToken, again = false) {
+  async function showDouble(reset, tk = discTk, again = false) {
     if (reset) dbl.i = -1;
     bWait('b-double', 'Montando uma sessão dupla…');
     if (rec.foryou.none) return bEmpty('b-double', 'Preciso das suas notas para montar uma dupla.');
@@ -894,25 +1213,26 @@
       for (const B of rs.slice(0, 12)) {
         if (B.id === A.m.id || isSeen(B) || isHidden(B.id) || matches(listKeys, B) || !passesQuick(B) || shownElsewhere('', B.id)) continue;
         if (!(await fits(B.id))) continue;
-        if (tk !== discToken) return;
+        if (tk !== discTk) return;
         dbl.i = k;
         return renderDouble(A.m.id, B.id);
       }
     }
     if (dbl.i > -1 && !again) { dbl.i = -1; return showDouble(false, tk, true); } // volta ao começo
     bEmpty('b-double', withFilter(`Não achei uma boa dupla ${inWhere()} agora.`));
+    $('#dbl-again').hidden = true;
   }
   async function renderDouble(a, b) {
     const [ma, mb, wa, wb] = await Promise.all([metaOf(a), metaOf(b), whereLabel(a), whereLabel(b)]);
     const dir = ma.d.find(([id]) => mb.d.some(([j]) => j === id));
     const act = ma.a.find(([id]) => mb.a.some(([j]) => j === id));
     const why = dir ? `Os dois são de ${dir[1]}.` : act ? `Os dois têm ${act[1]} no elenco.` : 'Quem gosta de um costuma gostar do outro.';
-    $('#b-double .bbody').innerHTML = `<p class="why">${esc(why)}</p>${miniRow(a, ma, '1º · ' + wa)}${miniRow(b, mb, '2º · ' + wb)}`;
+    $('#dbl-again').hidden = false;
+    $('#b-double').innerHTML = `<article class="panel duo">${miniBtn(a, ma, '1º · ' + wa)}<span class="plus">+</span>${miniBtn(b, mb, '2º · ' + wb)}<div class="duo-foot"><p><b>${esc(why)}</b></p></div></article>`;
   }
 
   // Complete a filmografia dos seus 3 diretores favoritos
   async function loadFilmo(tk) {
-    bWait('b-filmo', 'Procurando os filmes dos seus diretores favoritos…');
     const taste = await getTaste(() => {}, { onlyMe: true }).catch(() => null);
     if (!taste) return bEmpty('b-filmo', 'Preciso das suas notas para saber seus diretores favoritos.');
     const p = taste.p;
@@ -921,23 +1241,26 @@
     const today = todayStr();
     const blocks = await pool(dirs, 3, async ([id]) => {
       const st = p.st.d[id];
-      const cr = await tmdb(`/person/${id}/movie_credits`, { language: 'en-US' }); // em inglês, para comparar com os nomes do Letterboxd
+      const cr = await tmdb(`/person/${id}/movie_credits`, { language: 'en-US' }).catch(() => null); // em inglês, para comparar com os nomes do Letterboxd
+      const head = `<div class="dir-h"><span class="avatar" style="background:${tone(id)}">${esc(ini(st.name))}</span><div><b>${esc(st.name)}</b><small>Sua média ${stars(roundHalf(st.sum / st.n))} em ${plural(st.n, 'filme', 'filmes')}</small></div></div>`;
+      const directed = (cr?.crew || []).filter((x) => x.job === 'Director');
+      if (!directed.length) return `${head}<p class="rail-empty">Não consegui ver os filmes dessa pessoa agora.</p>`;
       const films = [...new Map((cr?.crew || []).filter((x) => x.job === 'Director' && x.release_date && x.release_date <= today).map((x) => [x.id, x])).values()]
         .filter((x) => !isSeen(x) && !isHidden(x.id))
-        .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0)).slice(0, 5);
+        .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0)).slice(0, 6);
       const rows = await pool(films, 5, async (x) => {
         const m = await metaOf(x.id);
-        return m ? miniRow(x.id, m, await whereLabel(x.id)) : '';
+        return m ? miniBtn(x.id, m, [m.y, await whereLabel(x.id)].filter(Boolean).join(' · ')) : '';
       });
-      return `<div class="dir"><h4>${esc(st.name)}</h4><p class="note">Sua média: ${stars(roundHalf(st.sum / st.n))} em ${st.n} ${st.n === 1 ? 'filme' : 'filmes'}</p>
-        ${rows.join('') || '<p class="note">Você já viu todos os filmes dirigidos por essa pessoa!</p>'}</div>`;
+      const html = rows.join('');
+      return `${head}
+        ${html ? `<div class="rail">${html}</div>` : '<p class="rail-empty">Você já viu todos os filmes dirigidos por essa pessoa!</p>'}`;
     });
-    if (tk === discToken) $('#b-filmo .bbody').innerHTML = blocks.join('');
+    if (tk === discTk) $('#b-filmo').innerHTML = blocks.join('');
   }
 
   // Estreias no cinema com diretores ou atores que você curte
   async function loadCinema(tk) {
-    bWait('b-cinema', 'Procurando estreias…');
     const taste = await getTaste(() => {}, { onlyMe: true }).catch(() => null);
     if (!taste) return bEmpty('b-cinema', 'Preciso das suas notas para saber seus diretores e atores favoritos.');
     const p = taste.p;
@@ -956,28 +1279,28 @@
       const a = meta.a.filter(([id]) => (p.a[id] || 0) > 0 && liked(p.src.a, id)).sort((a1, b1) => p.a[b1[0]] - p.a[a1[0]])[0];
       if (!d && !a) return null;
       const score = (d ? p.d[d[0]] : 0) + (a ? p.a[a[0]] * 0.6 : 0);
-      const reason = d ? `De ${d[1]}, que dirigiu ${liked(p.src.d, d[0]).name}` : `Com ${a[1]}, de ${liked(p.src.a, a[0]).name}`;
-      const status = x.now ? 'Em cartaz' : x.m.release_date > today ? `Estreia prevista: ${fmtDate(x.m.release_date)}` : 'Em breve no cinema';
-      return { id: x.m.id, meta, score, line: `${status}. ${reason}.` };
-    })).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, 6);
-    if (tk !== discToken) return;
+      const reason = d ? `de ${d[1]}, que dirigiu ${liked(p.src.d, d[0]).name}` : `com ${a[1]}, de ${liked(p.src.a, a[0]).name}`;
+      const status = x.now ? 'Em cartaz' : x.m.release_date > today ? `Estreia ${fmtDate(x.m.release_date)}` : 'Em breve';
+      return { id: x.m.id, meta, score, line: `${status} · ${reason}` };
+    })).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, 8);
+    if (tk !== discTk) return;
     if (!scored.length) return bEmpty('b-cinema', 'Nada em cartaz ou chegando com os diretores e atores que você mais curte.');
-    $('#b-cinema .bbody').innerHTML = scored.map((x) => miniRow(x.id, x.meta, x.line)).join('');
+    $('#b-cinema').innerHTML = `<div class="rail">${scored.map((x) => miniBtn(x.id, x.meta, x.line)).join('')}</div>`;
   }
 
-  // ---------- seu perfil ----------
+  // =====================================================================
+  // Perfil
+  // =====================================================================
   async function openProfile() {
-    const box = $('#perfil .sheet-body');
-    $('#perfil').hidden = false;
-    $('#perfil-close').focus();
-    if (!state.token || !hasData()) { box.innerHTML = '<p>Preciso que você entre com sua senha e envie seus dados do Letterboxd (passos 1 e 2).</p>'; return; }
-    box.innerHTML = '<p class="wait">Montando seu perfil…</p>';
+    const box = $('#perfil-body');
+    if (!state.lb) { box.innerHTML = '<p class="perfil-wait">Envie seus dados do Letterboxd para ver seu perfil.</p>'; return; }
+    box.innerHTML = '<p class="perfil-wait">Montando seu perfil…</p>';
     try {
-      const t = await getTaste((txt) => { box.innerHTML = `<p class="wait">${esc(txt)}</p>`; }, { onlyMe: true });
-      if (!t) { box.innerHTML = '<p>Para montar o perfil eu preciso das suas notas (ratings.csv).</p>'; return; }
+      const t = await getTaste((txt) => { box.innerHTML = `<p class="perfil-wait">${esc(txt)}</p>`; }, { onlyMe: true });
+      if (!t) { box.innerHTML = '<p class="perfil-wait">Para montar o perfil eu preciso das suas notas (envie o .zip completo do Letterboxd).</p>'; return; }
       await loadGenres().catch(() => {});
       box.innerHTML = profileHtml(t);
-    } catch (e) { box.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
+    } catch (e) { box.innerHTML = `<p class="perfil-wait">${esc(e.message)}</p>`; }
   }
   function profileHtml(t) {
     const p = t.p;
@@ -986,447 +1309,645 @@
     const top = (type, sign, min, k, src = p[type]) => Object.entries(src)
       .filter(([id, w]) => sign * w > 0 && (st[type][id]?.n || 0) >= min)
       .sort((a, b) => sign * (b[1] - a[1])).slice(0, k).map(([id, w]) => ({ id, w, ...st[type][id] }));
-    const filmsOf = (s) => listNames([...new Set(s.films.filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating).map((r) => r.name))].slice(0, 3));
-    const who = (list) => (list.length ? `<ul>${list.map((x) => `<li><b>${esc(x.name)}</b> — média ${avg(x)} em ${x.n} ${x.n === 1 ? 'filme' : 'filmes'}${filmsOf(x) ? `: ${esc(filmsOf(x))}` : ''}</li>`).join('')}</ul>` : '<p class="note">Ainda não dá para dizer.</p>');
+    const filmsOf = (s) => listNames([...new Set(s.films.filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating).map((r) => r.name))].slice(0, 2));
+    const person = (x) => `<div class="person"><span class="avatar" style="background:${tone(x.id)}">${esc(ini(x.name))}</span><div class="txt"><b>${esc(x.name)}</b><small>${plural(x.n, 'filme', 'filmes')}${filmsOf(x) ? ' · ' + esc(filmsOf(x)) : ''}</small></div><span class="stars small">${avg(x)}</span></div>`;
+    const people = (list) => (list.length ? list.map(person).join('') : '<p class="muted small">Ainda não dá para dizer.</p>');
     let dirs = top('d', 1, 2, 5);
     if (dirs.length < 3) dirs = top('d', 1, 1, 5);
     let acts = top('a', 1, 2, 5);
     if (acts.length < 3) acts = top('a', 1, 1, 5);
-    const genres = top('g', 1, 5, 6, p.gN);
-    const maxG = Math.max(1, ...genres.map((x) => x.w));
-    const decs = Object.keys(p.decN).map(Number).sort((a, b) => a - b).map((d) => ({ d, w: p.decN[d], ...st.dec[d] }));
-    const maxD = Math.max(1, ...decs.map((x) => Math.abs(x.w)));
+    const genres = Object.entries(p.gN).filter(([id]) => (st.g[id]?.n || 0) >= 5).sort((a, b) => b[1] - a[1]).map(([id, w]) => ({ id, w, ...st.g[id] }));
+    const gShow = [...genres.slice(0, 6), ...genres.slice(6).filter((x) => x.w < 0).slice(-2)];
+    const maxG = Math.max(0.01, ...gShow.map((x) => Math.abs(x.w)));
+    const decs = Object.keys(p.decN).map(Number).sort((a, b) => b - a).map((d) => ({ d, w: p.decN[d], ...st.dec[d] }));
+    const maxD = Math.max(0.01, ...decs.map((x) => Math.abs(x.w)));
     const badG = top('g', -1, 5, 3, p.gN);
     let badD = top('d', -1, 2, 3);
     if (!badD.length) badD = top('d', -1, 1, 3);
-    const bar = (label, w, max, right) => `<div class="bar"><span>${esc(label)}</span><i class="${w < 0 ? 'neg' : ''}" style="width:${Math.max(4, Math.round((Math.abs(w) / max) * 100))}%"></i><span>${esc(right)}</span></div>`;
+    const bar = (label, w, max, right) => `<div class="bar"><span>${esc(label)}</span><span class="track"><i class="${w < 0 ? 'neg' : ''}" style="width:${Math.max(4, Math.round((Math.abs(w) / max) * 100))}%"></i></span><span class="stars">${right}</span></div>`;
+    const lb = mine();
+    const seenN = new Set([...lb.watched, ...lb.ratings].map((r) => keyOf(r.name, r.year))).size;
+    const bad = [...badG.map((x) => `<div class="person"><div class="txt"><b>${esc(genreNames[x.id] || 'Gênero')}</b><small>${plural(x.n, 'filme', 'filmes')}</small></div><span class="stars small">${avg(x)}</span></div>`),
+      ...badD.map((x) => `<div class="person"><div class="txt"><b>Filmes de ${esc(x.name)}</b><small>${plural(x.n, 'filme', 'filmes')}</small></div><span class="stars small">${avg(x)}</span></div>`)];
     return `
-      <p>Baseado nas suas <b>${t.n}</b> notas (${t.rated.length} filmes encontrados no TMDB). Sua nota média é <b>${stars(roundHalf(t.mean))}</b>. Cada filme conta como "gostei" ou "não gostei" comparando com essa média.</p>
-      <h3>Diretores favoritos</h3>${who(dirs)}
-      <h3>Atores e atrizes favoritos</h3>${who(acts)}
-      <h3>Gêneros que você mais curte</h3>
-      <p class="note">À direita, a sua nota média em cada um.</p>
-      <div class="bars">${genres.map((x) => bar(genreNames[x.id] || 'Gênero', x.w, maxG, avg(x))).join('') || '<p class="note">Ainda não dá para dizer.</p>'}</div>
-      <h3>Décadas</h3>
-      <p class="note">Verde: você costuma dar nota acima da sua média. Vermelho: abaixo.</p>
-      <div class="bars">${decs.map((x) => bar(decLabel(x.d), x.w, maxD, avg(x))).join('')}</div>
-      <h3>Costuma não curtir</h3>
-      ${badG.length || badD.length ? `<ul>${[...badG.map((x) => `<li>${esc(genreNames[x.id] || 'Gênero')} — média ${avg(x)}</li>`), ...badD.map((x) => `<li>Filmes de <b>${esc(x.name)}</b> — média ${avg(x)}</li>`)].join('')}</ul>` : '<p class="note">Nada que se repita.</p>'}`;
+      <div class="stats">
+        <div class="panel stat"><b>${seenN.toLocaleString('pt-BR')}</b><span>filmes vistos</span></div>
+        <div class="panel stat"><b>${t.n.toLocaleString('pt-BR')}</b><span>com nota</span></div>
+        <div class="panel stat"><b class="stars" style="font-size:20px;line-height:36px">${stars(roundHalf(t.mean))}</b><span>sua média</span></div>
+      </div>
+      <p class="muted small">Cada filme conta como "gostei" ou "não gostei" comparando com a sua média.</p>
+      <div class="prof-grid">
+        <section><div class="sec-h"><h2>Diretores favoritos</h2></div><div class="panel people">${people(dirs)}</div></section>
+        <section><div class="sec-h"><h2>Atores e atrizes</h2></div><div class="panel people">${people(acts)}</div></section>
+        <section><div class="sec-h"><h2>Gêneros</h2><span class="muted small">À direita, sua média</span></div><div class="panel bars">${gShow.map((x) => bar(genreNames[x.id] || 'Gênero', x.w, maxG, avg(x))).join('') || '<p class="muted small">Ainda não dá para dizer.</p>'}</div></section>
+        <section><div class="sec-h"><h2>Décadas</h2><span class="muted small">Verde: acima da sua média</span></div><div class="panel bars">${decs.map((x) => bar(decLabel(x.d).replace(/^a/, 'A'), x.w, maxD, avg(x))).join('')}</div></section>
+      </div>
+      <div class="sec-h"><h2>Costuma não curtir</h2></div>
+      <div class="panel people">${bad.join('') || '<p class="muted small">Nada que se repita.</p>'}</div>`;
   }
 
-  function setTitles() {
-    const off = state.off ? ', fora dos streamings' : '';
-    $('#c-watchlist h2').textContent = (duoOn() ? 'Das watchlists de vocês' : 'Da sua watchlist') + off;
-    $('#c-trending h2').textContent = state.off ? 'Em alta, fora dos streamings' : state.providers.length === 1 ? `Em alta no ${state.providers[0].name}` : 'Em alta nos seus streamings';
-    $('#c-foryou h2').textContent = (duoOn() ? 'Vocês devem gostar' : 'Você deve gostar') + off;
+  // =====================================================================
+  // Climas, duração e filtros
+  // =====================================================================
+  const DEFAULT_ORDER = ['sorrir', 'pensar', 'chorar', 'misterio', 'tensao', 'aconch', 'mundo', 'real'];
+  let moodOrder = DEFAULT_ORDER;
+  function moodScore(m, p) {
+    if (!p) return 0;
+    const gs = [...(m.all || []), ...(m.any || [])];
+    let s = gs.length ? gs.reduce((a, g) => a + (p.gN[g] || 0), 0) / gs.length / p.maxG : 0;
+    s -= ((m.none || []).reduce((a, g) => a + Math.max(0, p.gN[g] || 0), 0) / p.maxG) * 0.3;
+    if (m.maxY) s += Object.entries(p.decN).filter(([d]) => Number(d) < 1980).reduce((a, [, w]) => a + w, 0) / p.maxDec / 3;
+    return s;
   }
-
-  let running = false;
-  async function run() {
-    const go = $('#go');
-    const gm = $('#go-msg');
-    if (running) return;
-    if (!state.token) { msg(gm, 'Entre com sua senha (passo 1).', true); $('#step-key').open = true; return; }
-    if (!hasData()) { msg(gm, 'Falta enviar seus dados do Letterboxd (passo 2).', true); $('#step-lb').open = true; return; }
-    if (!ready()) { msg(gm, 'Marque pelo menos um streaming ou ligue "Fora dos streamings" (passo 3).', true); $('#step-prov').open = true; return; }
-    running = true;
-    msg(gm, '');
-    go.disabled = true;
-    go.textContent = 'Procurando…';
-    setTitles();
-    $('#results').hidden = false;
-    for (const d of $$('#setup details')) d.open = false;
-    for (const b of $$('.actions button')) b.disabled = true;
-    for (const k of Object.keys(cardOf)) { closeOptions(k); wait(cardOf[k], 'Carregando…'); }
-    buildSeen();
-    $('#results').scrollIntoView({ behavior: 'smooth', block: 'start' });
-
-    const pTaste = getTaste((t) => wait('c-foryou', t)).then((t) => { curTaste = t; return t; }).catch(() => null);
-    const task = async (k, build, after = [], before = null) => {
-      const id = cardOf[k];
-      try {
-        await build((t) => wait(id, t));
-        await Promise.allSettled(after); // espera os outros cartões para não repetir filme
-        if (before) await before().catch(() => {});
-        await shows[k]();
-      } catch (e) {
-        empty(id, e.message || 'Algo deu errado. Tente de novo.');
+  function moodOrderFrom(p) {
+    const ord = [...MOODS].sort((a, b) => moodScore(b, p) - moodScore(a, p)).map((m) => m.id).slice(0, 8);
+    if (ord.join() !== moodOrder.join()) { moodOrder = ord; drawMoods(); }
+  }
+  function moodBtn(m, wide) {
+    const sel = f().moods;
+    const on = sel.includes(m.id);
+    const blocked = !on && sel.some((x) => clash(x, m.id));
+    return `<button type="button" class="mood press" style="--tone:${m.tone}" data-mood="${m.id}" aria-pressed="${on}" ${blocked ? 'disabled title="Não combina com o clima escolhido"' : ''}>${ic('m-' + m.id)}<span>${esc(m.n)}${wide ? `<small style="display:block">${blocked ? 'Não combina com o clima escolhido' : esc(m.d)}</small>` : ''}</span></button>`;
+  }
+  function moodListHtml() {
+    let out = '';
+    let g = -1;
+    for (const m of MOODS) { if (m.grp !== g) { g = m.grp; out += `<h3>${GROUPS[g]}</h3>`; } out += moodBtn(m, true); }
+    return out;
+  }
+  function drawMoods() {
+    const sel = f().moods;
+    const list = [...new Set([...sel, ...moodOrder])].slice(0, Math.max(8, sel.length));
+    $('#moods').innerHTML = `<button type="button" class="mood surprise press" data-surprise>${ic('i-dice')}<span>Me surpreenda</span></button>`
+      + list.map((id) => moodBtn(MOOD[id])).join('')
+      + `<button type="button" class="mood all press" data-sheet="climas">${ic('i-grid')}<span>Ver todos os 16</span></button>`;
+    const s = $('#mood-sum');
+    if (!sel.length) s.textContent = 'Escolha até 2. Ex.: Mistério + Cinema do mundo.';
+    else s.innerHTML = `Clima: <b>${esc(sel.map((id) => MOOD[id].n).join(' + '))}</b> <button type="button" data-clear-mood>Limpar</button>${sel.length === 1 ? '<span>· dá para somar mais um</span>' : ''}`;
+    const ml = $('#mood-list');
+    if (ml) ml.innerHTML = moodListHtml();
+  }
+  function toggleMood(id) {
+    let ms = [...f().moods];
+    if (ms.includes(id)) ms = ms.filter((x) => x !== id);
+    else {
+      if (ms.some((x) => clash(x, id))) return;
+      ms.push(id);
+      if (ms.length > 2) ms.shift();
+    }
+    state.filter.moods = ms;
+    LS.set('filter', state.filter);
+    drawMoods();
+  }
+  // Me surpreenda: puxa para o seu gosto; mais ou menos 1 vez em 5 sai da zona de conforto
+  let surprising = false;
+  async function surprise() {
+    if (surprising) return;
+    surprising = true;
+    try {
+      const p = curTaste?.p;
+      const last = LS.get('surpresas', []);
+      const ranked = MOODS.filter((m) => !last.includes(m.id)).sort((a, b) => moodScore(b, p) - moodScore(a, p));
+      const comfort = shuffle(ranked.slice(0, 6));
+      const other = shuffle(ranked.slice(6));
+      const order = Math.random() < 0.2 && other.length ? [...other, ...comfort] : [...comfort, ...other];
+      toast('Escolhendo um clima…');
+      buildSeen();
+      const keep = state.filter.moods;
+      let pick = null;
+      for (const m of order.slice(0, 6)) {
+        state.filter.moods = [m.id];
+        let ok = false;
+        try { ok = (await discover({ sort_by: 'popularity.desc' }, [1])).filter((x) => !isSeen(x) && passesQuick(x)).length >= 3; } catch { ok = false; }
+        if (ok) { pick = m; break; }
       }
-      for (const b of $$(`#${id} .actions button`)) b.disabled = false;
-    };
-    const pT = task('trending', buildTrending, [pTaste]);
-    const pW = task('watchlist', buildWatchlist, [pTaste]);
-    await Promise.all([pT, pW, task('foryou', async (prog) => buildForYou(prog, await pTaste), [pT, pW], pickDaily)]);
-    go.disabled = false;
-    go.textContent = 'Recomendar de novo';
-    running = false;
-    runDiscoveries();
+      state.filter.moods = keep;
+      if (!pick) { toast('Não achei um clima com filmes agora. Tente de novo.'); return; }
+      state.filter.moods = [pick.id];
+      LS.set('filter', state.filter);
+      LS.set('surpresas', [pick.id, ...last].slice(0, 3));
+      drawMoods();
+      closeSheet(true);
+      go('hoje');
+      toast(`Clima de hoje: ${pick.n}`);
+      refreshIfChanged();
+    } finally { surprising = false; }
   }
 
-  // ---------- aviso: chegou na watchlist ----------
-  async function checkNews(found) {
-    const sig = state.providers.map((p) => p.id).sort().join('|');
-    const prev = LS.get('wlavail', null);
-    const ids = found.map((x) => x.id);
-    LS.set('wlavail', { sig, ids });
-    if (!prev || prev.sig !== sig) return; // primeira vez ou streamings mudaram: só guarda
-    const fresh = found.filter((x) => !prev.ids.includes(x.id) && !isHidden(x.id)).slice(0, 6);
-    if (!fresh.length) return;
-    const items = await pool(fresh, 4, async (x) => {
-      const [m, on] = await Promise.all([metaOf(x.id), availOn(x.id)]);
-      return m ? `<li><b>${esc(m.t)}</b> ${m.y ? `(${m.y})` : ''} — ${esc(listNames(on.map((p) => p.name)))}</li>` : '';
-    });
-    const box = $('#news');
-    box.innerHTML = `<h2>Chegou nos seus streamings</h2><ul>${items.join('')}</ul><button type="button" class="link" id="news-ok">Ok, entendi</button>`;
-    box.hidden = false;
-  }
-
-  // ---------- configuração ----------
-  let providers = [];
-  async function loadProviders() {
-    const pm = $('#prov-msg');
-    if (!state.token) { $('#providers').innerHTML = ''; msg(pm, 'Os serviços aparecem aqui depois que você entrar (passo 1).'); return; }
-    msg(pm, 'Carregando serviços…');
-    try {
-      const d = await tmdb('/watch/providers/movie', { watch_region: REGION, language: 'pt-BR' });
-      providers = (d?.results || [])
-        .map((p) => ({ id: p.provider_id, name: p.provider_name, logo: p.logo_path, pr: p.display_priorities?.[REGION] ?? p.display_priority ?? 999 }))
-        .sort((a, b) => a.pr - b.pr);
-      msg(pm, '');
-      drawProviders();
-    } catch (e) { msg(pm, e.message, true); }
-  }
-
-  function drawProviders() {
-    const q = norm($('#prov-filter').value);
-    const mineIds = state.providers.map((p) => p.id);
-    const list = q ? providers.filter((p) => norm(p.name).includes(q)) : providers.slice(0, 18);
-    if (!q) for (const p of providers) if (mineIds.includes(p.id) && !list.includes(p)) list.push(p); // os marcados sempre aparecem
-    $('#providers').innerHTML = list.map((p) => `
-      <button type="button" class="prov" data-id="${p.id}" aria-pressed="${mineIds.includes(p.id)}">
-        ${p.logo ? `<img alt="" src="${IMG}w92${esc(p.logo)}">` : ''}<span>${esc(p.name)}</span>
-      </button>`).join('');
-    msg($('#prov-msg'), q && !list.length ? 'Nenhum serviço com esse nome.' : (!q && providers.length > 18 ? 'Não achou o seu? Use a busca acima.' : ''));
-  }
-
-  async function loadGenreSelect() {
-    if (!state.token) return;
-    try {
-      await loadGenres();
-      const sel = $('#genre');
-      const names = Object.entries(genreNames).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
-      sel.innerHTML = '<option value="">Qualquer</option>' + names.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join('');
-      sel.value = f().genre || '';
-    } catch { /* sem chave válida ainda */ }
-  }
-
-  function drawFilter() {
-    for (const b of $$('#seg-dur button')) b.setAttribute('aria-pressed', String(Number(b.dataset.dur) === (f().dur || 0)));
-    for (const b of $$('#seg-mood button')) b.setAttribute('aria-pressed', String(b.dataset.mood === (f().mood || '')));
-    $('#genre').value = f().genre || '';
-    $('#f-vote').value = String(f().vote || 0);
-    $('#f-dec').value = f().dec || '';
-    $('#f-country').value = f().country || '';
-    $('#f-lang').value = f().lang || '';
-    const n = ['vote', 'dec', 'country', 'lang'].filter((k) => f()[k]).length;
-    $('#mf-count').textContent = n ? String(n) : '';
+  function drawFilterBar() {
+    for (const b of $$('[data-dur]')) b.setAttribute('aria-pressed', String(Number(b.dataset.dur) === (f().dur || 0)));
+    const n = ['genre', 'vote', 'dec', 'country', 'lang'].filter((k) => f()[k]).length + (state.off ? 1 : 0);
+    const badge = $('#f-badge');
+    badge.hidden = !n;
+    badge.textContent = n ? String(n) : '';
   }
   function setFilter(patch) {
     Object.assign(state.filter, patch);
     LS.set('filter', state.filter);
-    drawFilter();
-    rerunIfShown();
+    drawFilterBar();
+    drawMoods();
+    refreshIfChanged();
   }
 
-  function drawHidden() {
-    const ids = Object.keys(state.hidden);
-    $('#hidden-box').hidden = !ids.length;
-    $('#hidden-count').textContent = ids.length ? String(ids.length) : '';
-    $('#hidden-list').innerHTML = ids.map((id) => {
-      const h = state.hidden[id];
-      return `<li><span>${esc(h.t)}${h.y ? ` (${esc(h.y)})` : ''}</span><button type="button" class="link" data-show="${esc(id)}">Mostrar de novo</button></li>`;
-    }).join('');
+  let draft = null;
+  const COUNTRIES = [['', 'Qualquer'], ['BR', 'Brasil'], ['US', 'EUA'], ['GB', 'Reino Unido'], ['FR', 'França'], ['IT', 'Itália'], ['ES', 'Espanha'], ['DE', 'Alemanha'], ['AR', 'Argentina'], ['MX', 'México'], ['KR', 'Coreia do Sul'], ['JP', 'Japão']];
+  const LANGS = [['', 'Qualquer'], ['pt', 'Português'], ['en', 'Inglês'], ['es', 'Espanhol'], ['fr', 'Francês'], ['it', 'Italiano'], ['de', 'Alemão'], ['ko', 'Coreano'], ['ja', 'Japonês']];
+  const DECS = [['', 'Qualquer'], ['2020', 'Anos 2020'], ['2010', 'Anos 2010'], ['2000', 'Anos 2000'], ['1990', 'Anos 90'], ['1980', 'Anos 80'], ['1970', 'Anos 70'], ['old', 'Antes de 1970']];
+  function filtrosBody() {
+    const chips = (key, opts) => opts.map(([v, l]) => `<button type="button" class="chip press" data-fk="${key}" data-fv="${esc(String(v))}" aria-pressed="${String(draft[key] ?? '') === String(v)}">${esc(l)}</button>`).join('');
+    const byMood = (test) => (moodsOn().some(test) ? ' <span class="set-by">· o clima também define</span>' : '');
+    const gs = [['', 'Qualquer'], ...Object.entries(genreNames).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'))];
+    return `
+      <div class="field"><span>Onde assistir</span><div class="opts">${chips('off', [[false, 'Nos meus streamings'], [true, 'Fora dos streamings']])}</div>
+        <small class="muted">"Fora dos streamings": só filmes que não estão em nenhum streaming no Brasil (para alugar, comprar ou achar em DVD).</small></div>
+      <div class="field"><span>Gênero${byMood((m) => m.all || m.any)}</span><div class="opts">${gs.length > 1 ? chips('genre', gs) : '<span class="muted small">Carregando…</span>'}</div></div>
+      <div class="field"><span>Nota do público (TMDB)${byMood((m) => m.vote)}</span><div class="opts">${chips('vote', [[0, 'Qualquer'], [6, '6 ou mais'], [7, '7 ou mais'], [8, '8 ou mais']])}</div></div>
+      <div class="field"><span>Década${byMood((m) => m.maxY)}</span><div class="opts">${chips('dec', DECS)}</div></div>
+      <div class="field"><span>País de origem${byMood((m) => m.country)}</span><div class="opts">${chips('country', COUNTRIES)}</div></div>
+      <div class="field"><span>Idioma original${byMood((m) => m.langs)}</span><div class="opts">${chips('lang', LANGS)}</div></div>`;
   }
 
-  function refreshStatus() {
-    $('#ok-key').textContent = state.token ? '✓ conectado' : '';
+  // =====================================================================
+  // Streamings
+  // =====================================================================
+  let providers = [];
+  let provP = null;
+  function loadProviders() {
+    if (!state.token) return Promise.resolve();
+    if (providers.length) return Promise.resolve();
+    provP ||= tmdb('/watch/providers/movie', { watch_region: REGION, language: 'pt-BR' }).then((d) => {
+      providers = (d?.results || [])
+        .map((p) => ({ id: p.provider_id, name: p.provider_name, logo: p.logo_path, pr: p.display_priorities?.[REGION] ?? p.display_priority ?? 999 }))
+        .sort((a, b) => a.pr - b.pr);
+    }).finally(() => { provP = null; });
+    return provP;
+  }
+  function provGridHtml(q) {
+    if (!providers.length) return '<p class="muted small">Carregando serviços…</p>';
+    const qq = norm(q);
+    const mineIds = state.providers.map((p) => p.id);
+    const list = qq ? providers.filter((p) => norm(p.name).includes(qq)) : providers.slice(0, 18);
+    if (!qq) for (const p of providers) if (mineIds.includes(p.id) && !list.includes(p)) list.push(p); // os marcados sempre aparecem
+    if (!list.length) return '<p class="muted small">Nenhum serviço com esse nome.</p>';
+    return list.map((p) => `<button type="button" class="prov press" data-prov="${p.id}" aria-pressed="${mineIds.includes(p.id)}">${p.logo ? `<img alt="" src="${IMG}w92${esc(p.logo)}">` : ''}<span>${esc(p.name)}</span></button>`).join('');
+  }
+  function toggleProvider(id) {
+    const p = providers.find((x) => x.id === id);
+    if (!p) return;
+    const has = state.providers.some((x) => x.id === id);
+    state.providers = has ? state.providers.filter((x) => x.id !== id) : [...state.providers, { id: p.id, name: p.name, logo: p.logo }];
+    LS.set('providers', state.providers);
+    if (state.off && state.providers.length) { state.off = false; LS.set('off', false); } // marcou um streaming: volta ao modo normal
+    invalidate();
+    const og = $('#onb-prov');
+    if (og && !$('#onb').hidden) og.innerHTML = provGridHtml($('#onb-prov-q').value);
+    const sg = $('#sh-prov');
+    if (sg) sg.innerHTML = provGridHtml($('#sh-prov-q').value);
+    $('#onb-done').disabled = !state.providers.length;
+    drawSettings();
+  }
+
+  // =====================================================================
+  // Ajustes
+  // =====================================================================
+  function drawSettings() {
+    const ps = state.providers.map((p) => p.name);
+    $('#a-prov').textContent = state.off ? 'Fora dos streamings' : ps.length ? (ps.length > 3 ? `${ps.slice(0, 3).join(', ')} e mais ${ps.length - 3}` : listNames(ps)) : 'Nenhum marcado';
+    $('#a-logos').innerHTML = state.off ? '' : state.providers.slice(0, 3).map((p) => (p.logo ? `<img alt="" src="${IMG}w92${esc(p.logo)}">` : '')).join('');
+    $('#a-duo').textContent = state.partner?.lb ? `${partnerName()} · ${duoOn() ? 'ligado' : 'desligado'}` : 'Ninguém adicionado';
+    const nh = Object.keys(state.hidden).length;
+    $('#a-hid').textContent = nh ? plural(nh, 'filme', 'filmes') : 'Nenhum';
     const lb = mine();
     const n = new Set([...lb.watched, ...lb.ratings].map((r) => keyOf(r.name, r.year))).size;
-    $('#ok-lb').textContent = hasData() ? `✓ ${n} filmes` : '';
-    $('#duo-file-label').textContent = state.partner ? 'Trocar o .zip' : 'Enviar o .zip';
-    $('#ok-prov').textContent = state.off ? '✓ fora dos streamings' : state.providers.length ? '✓ ' + (state.providers.length === 1 ? state.providers[0].name : `${state.providers.length} serviços`) : '';
-    $('#off').checked = state.off;
-    $('#providers').classList.toggle('dim', state.off);
-    $('#ok-duo').textContent = state.partner ? (duoOn() ? `✓ ligado com ${partnerName()}` : 'desligado') : '';
-    $('#duo-switch').hidden = !state.partner;
-    $('#duo-remove').hidden = !state.partner;
-    $('#duo-on').checked = duoOn();
-    if (state.partner && document.activeElement !== $('#duo-name')) $('#duo-name').value = state.partner.name || '';
-    $('#lb-user').value = state.user;
-    $('#profile-btn').hidden = !(state.token && lb.ratings.length);
-    const um = $('#user-msg');
-    if (!state.user) msg(um, 'Com o usuário, os filmes novos do seu diário entram sozinhos, sem exportar de novo.');
-    else if (diaryActive()) msg(um, `Atualização automática ligada. Última leitura do diário: ${when(state.diary.atualizado)}.`);
-    else msg(um, 'A atualização automática deste projeto está configurada para outra conta. Para você, vale o .zip.');
+    $('#a-lb').textContent = state.lb ? `${n.toLocaleString('pt-BR')} filmes${diaryActive() ? ' · atualização automática ligada' : ''}` : 'Falta enviar o .zip';
+    const th = LS.get('tema', 'auto');
+    for (const b of $$('#theme-ctl button')) b.setAttribute('aria-pressed', String(b.dataset.th === th));
   }
 
-  function invalidate() { rec.watchlist.sig = ''; }
-  const rerunIfShown = () => { if (!$('#results').hidden) run(); };
+  // Tema: cada aparelho escolhe o seu (não vai para o servidor)
+  function applyTheme() {
+    const t = LS.get('tema', 'auto');
+    if (t === 'auto') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = t;
+    const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    for (const m of $$('meta[name="theme-color"]')) { m.removeAttribute('media'); m.setAttribute('content', dark ? '#140c0f' : '#fbf6f1'); }
+  }
+  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
 
-  // ---------- eventos ----------
-  $('#key-form').addEventListener('submit', async (e) => {
+  async function readFiles(input, msgEl) {
+    const files = [...input.files];
+    input.value = '';
+    if (!files.length) return null;
+    msg(msgEl, 'Lendo arquivo…');
+    try { return await readExport(files); } catch (err) { msg(msgEl, err.message || 'Não consegui ler esse arquivo.', true); return null; }
+  }
+
+  // =====================================================================
+  // Janelas que sobem de baixo
+  // =====================================================================
+  const KTITLE = { watchlist: 'Mais da sua watchlist', trending: 'Mais em alta', foryou: 'Mais para você' };
+  const SHEETS = {
+    filtros: () => {
+      draft = { ...state.filter, off: state.off };
+      return {
+        t: 'Filtros',
+        b: filtrosBody(),
+        f: '<button type="button" class="btn ghost press" data-clear-filters>Limpar</button><button type="button" class="btn primary press" data-apply>Mostrar filmes</button>',
+        after: async (sb, alive) => { if (!Object.keys(genreNames).length) { await loadGenres(); if (alive()) sb.innerHTML = filtrosBody(); } },
+      };
+    },
+    climas: () => ({
+      t: 'Qual é o clima?',
+      b: `<p class="muted small" style="margin:0 0 6px">Escolha até 2. Os que não combinam entre si ficam apagados.</p><div class="mood-list" id="mood-list">${moodListHtml()}</div>`,
+      f: `<button type="button" class="btn ghost press" data-surprise>${ic('i-dice')}Me surpreenda</button><button type="button" class="btn primary press" data-close>Pronto</button>`,
+    }),
+    opcoes: (k) => ({
+      t: KTITLE[k],
+      b: '<p class="muted small">Carregando opções…</p>',
+      after: async (sb, alive) => {
+        await ensureLists();
+        const list = await optionsFor(k);
+        if (!alive()) return;
+        sb.innerHTML = list.length
+          ? `<p class="muted small" style="margin:0 0 12px">${k === 'watchlist' ? 'Os que mais combinam com você primeiro. ' : ''}Toque em um para trocar o cartão.</p><div class="optgrid">${list.map((x) => `<button type="button" class="mini press" style="width:auto" data-pick="${k}" data-id="${x.id}">${posterHtml(x.meta.p, x.meta.t, 'w185')}<b>${esc(x.meta.t)}</b><small>${x.meta.y || ''}${x.pred ? ` · <span class="stars">${stars(x.pred)}</span>` : ''}</small></button>`).join('')}</div>`
+          : '<p class="muted">Não há outras opções agora.</p>';
+      },
+    }),
+    trailer: (key) => ({
+      t: 'Trailer',
+      b: /^[\w-]{6,20}$/.test(key) ? `<div class="video"><iframe src="https://www.youtube-nocookie.com/embed/${key}?autoplay=1&rel=0" title="Trailer" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>` : '<p>Trailer indisponível.</p>',
+    }),
+    filme: ({ id, line }) => ({
+      t: 'Filme',
+      b: '<p class="muted small">Carregando…</p>',
+      after: async (sb, alive) => {
+        const x = await filmData(id);
+        if (!alive()) return;
+        if (!x) { sb.innerHTML = '<p>Não consegui carregar esse filme.</p>'; return; }
+        const { d, meta, y } = x;
+        const info = [y, fmtDur(d.runtime), (d.genres || []).slice(0, 2).map((g) => g.name).join(', ')].filter(Boolean).join(' · ');
+        sb.innerHTML = `<div class="film-sheet"><div class="top">${posterHtml(d.poster_path, d.title)}<div>
+            <h3>${esc(d.title)}</h3><div class="meta">${esc(info)}</div><div class="pills">${x.pills}${predHtml(meta, 0)}</div></div></div>
+          ${line ? `<p class="why">${esc(line)}</p>` : ''}
+          ${d.overview ? `<p class="muted">${esc(d.overview)}</p>` : ''}
+          ${quickHtml(id, x)}</div>`;
+        setData(sb.querySelector('.film-sheet'), id, x);
+      },
+    }),
+    streamings: () => ({
+      t: 'Meus streamings',
+      b: `<input class="search" id="sh-prov-q" type="search" placeholder="Buscar serviço (ex.: Globoplay)" aria-label="Buscar serviço"><div class="provgrid" id="sh-prov">${provGridHtml('')}</div>
+        <p class="muted small">Não assina nenhum? Em Filtros dá para escolher "Fora dos streamings".</p>`,
+      f: '<button type="button" class="btn primary press" data-close>Pronto</button>',
+      after: async (sb, alive) => { await loadProviders(); if (alive()) $('#sh-prov').innerHTML = provGridHtml($('#sh-prov-q').value); },
+    }),
+    duo: () => ({ t: 'Assistir com alguém', b: duoBody() }),
+    escondidos: () => {
+      const ids = Object.keys(state.hidden);
+      return {
+        t: 'Filmes que você escondeu',
+        b: ids.length
+          ? `<div class="people" style="padding:0">${ids.map((id) => { const h = state.hidden[id]; return `<div class="person" style="padding-left:0"><div class="txt"><b>${esc(h.t)}${h.y ? ` (${esc(h.y)})` : ''}</b><small>Escondido com "Não quero ver"</small></div><button type="button" class="btn ghost press" data-unhide="${esc(id)}">Mostrar de novo</button></div>`; }).join('')}</div>`
+          : '<p class="muted">Nenhum filme escondido. Quando você tocar no olho riscado de um cartão, o filme aparece aqui.</p>',
+      };
+    },
+    letterboxd: () => {
+      const lb = state.lb;
+      return {
+        t: 'Letterboxd',
+        b: `${diaryActive()
+          ? `<div class="okline">${ic('i-check')}<span><b>Atualização automática ligada.</b> Os filmes novos do seu diário entram sozinhos (última leitura: ${esc(when(state.diary.atualizado))}).</span></div>`
+          : '<p class="muted">A leitura automática do diário ainda não rodou. Por enquanto, vale o .zip.</p>'}
+          <p>A watchlist só muda quando você envia um .zip novo.${lb ? ` Último envio: <b>${esc(fmtDate(new Date(lb.at).toISOString().slice(0, 10)))}</b> · ${lb.watched.length} vistos · ${lb.ratings.length} com nota · ${lb.watchlist.length} na watchlist.` : ''}</p>
+          <label class="btn primary block press">${ic('i-upload')}Enviar um .zip novo<input class="vh" id="lb-file" type="file" accept=".zip,.csv" multiple></label>
+          <p class="msg" id="lb-msg" role="status"></p>
+          <details style="margin-top:8px"><summary style="min-height:44px;cursor:pointer;font-weight:600;display:flex;align-items:center">Como exportar do Letterboxd</summary>
+            <ol class="howto" style="padding-left:20px"><li>Abra o Letterboxd no navegador (não no aplicativo) e entre na sua conta.</li><li>Vá em Settings → Import &amp; Export → Export your data.</li><li>Envie aqui o .zip baixado.</li></ol></details>`,
+      };
+    },
+    instalar: () => ({
+      t: 'Colocar na tela inicial',
+      b: '<ol class="howto" style="padding-left:20px"><li><b>iPhone (Safari):</b> toque em Compartilhar e depois em "Adicionar à Tela de Início".</li><li><b>Android (Chrome):</b> toque nos três pontinhos e depois em "Adicionar à tela inicial".</li></ol><p class="muted small">Depois disso, o app abre em tela cheia, como os outros apps do celular.</p>',
+    }),
+    sobre: () => ({
+      t: 'Sobre e créditos',
+      b: `<p>O Recomendaboxdt usa seus filmes do Letterboxd para sugerir três filmes por dia nos streamings que você assina, no Brasil. Ele nunca sugere filme que você já viu.</p>
+        <p>As sugestões ficam iguais até você tocar em atualizar (<svg class="i" style="width:16px;height:16px;vertical-align:-3px"><use href="#i-refresh"/></svg>) ou mudar o clima, a duração ou os filtros.</p>
+        <p>Seus dados ficam guardados no seu servidor, protegidos pela sua senha, e aparecem iguais no celular e no computador. A nota prevista é só uma estimativa.</p>
+        <p class="muted small">Dados de filmes e de onde assistir: TMDB e JustWatch. Este app usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.</p>`,
+    }),
+    sair: () => ({
+      t: 'Sair deste aparelho?',
+      b: '<p>Seus dados continuam guardados. Para voltar, é só digitar a senha de novo.</p>',
+      f: '<button type="button" class="btn ghost press" data-close>Cancelar</button><button type="button" class="btn dark press" data-logout>Sair</button>',
+    }),
+    apagar: () => ({
+      t: 'Apagar todos os seus dados?',
+      b: `<p>Isso apaga seus filmes, streamings, filmes escondidos${state.partner ? ` e os dados de ${esc(partnerName())}` : ''}, <b>neste aparelho e no servidor</b>. Não dá para desfazer.</p><p class="muted small">Seu Letterboxd não é afetado.</p>`,
+      f: '<button type="button" class="btn ghost press" data-close>Cancelar</button><button type="button" class="btn primary press" data-reset>Apagar tudo</button>',
+    }),
+  };
+  function duoBody() {
+    const p = state.partner;
+    if (!p?.lb) {
+      return `<p>Envie o .zip do Letterboxd da outra pessoa. As sugestões passam a misturar o gosto de vocês e nunca trazem filme que um dos dois já viu.</p>
+        <label class="field"><span>Nome dela ou dele</span><input type="text" id="duo-name" placeholder="Ex.: Ana" value="${esc(p?.name || '')}"></label>
+        <label class="btn primary block press">${ic('i-upload')}Enviar o .zip<input class="vh" id="duo-file" type="file" accept=".zip,.csv" multiple></label>
+        <p class="msg" id="duo-msg" role="status"></p>`;
+    }
+    return `<div class="switch-row" style="border-top:0"><span class="txt"><b>Recomendar para nós dois</b><small>Mistura o gosto de vocês e nunca traz filme que um dos dois já viu.</small></span><button type="button" class="toggle" role="switch" aria-checked="${duoOn()}" data-duo-toggle aria-label="Recomendar para nós dois"></button></div>
+      <div class="switch-row"><span class="avatar" style="background:var(--accent)">${esc(ini(partnerName()))}</span><span class="txt"><b>${esc(partnerName())}</b><small>${p.lb.watched.length} vistos · ${p.lb.watchlist.length} na watchlist · enviado em ${esc(fmtDate(new Date(p.lb.at).toISOString().slice(0, 10)))}</small></span></div>
+      <label class="field"><span>Nome</span><input type="text" id="duo-name" value="${esc(p.name || '')}" placeholder="Ex.: Ana"></label>
+      <div class="opts" style="margin-top:8px"><label class="btn ghost press">${ic('i-upload')}Trocar o .zip<input class="vh" id="duo-file" type="file" accept=".zip,.csv" multiple></label><button type="button" class="btn ghost danger press" data-duo-remove>Tirar ${esc(partnerName())}</button></div>
+      <p class="msg" id="duo-msg" role="status"></p>
+      <p class="muted small">Dica: dá para ligar e desligar rápido pelo botão no topo da tela Hoje.</p>`;
+  }
+
+  let lastFocus = null;
+  let sheetTk = 0;
+  async function openSheet(name, arg) {
+    const s = SHEETS[name](arg);
+    if (!$('#sheet-root').innerHTML) lastFocus = document.activeElement;
+    const tk = ++sheetTk;
+    $('#sheet-root').innerHTML = `<div class="scrim" data-scrim><div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(s.t)}" data-name="${name}"><div class="grab"></div>
+      <div class="sh"><h2>${esc(s.t)}</h2><button type="button" class="icon-btn press" data-close aria-label="Fechar">${ic('i-x')}</button></div>
+      <div class="sb">${s.b}</div>${s.f ? `<div class="sf">${s.f}</div>` : ''}</div></div>`;
+    document.body.style.overflow = 'hidden';
+    $('#sheet-root [data-close]').focus({ preventScroll: true });
+    if (s.after) {
+      const sb = $('#sheet-root .sb');
+      try { await s.after(sb, () => tk === sheetTk); } catch (e) { if (tk === sheetTk) sb.innerHTML = `<p class="msg err">${esc(e.message)}</p>`; }
+    }
+  }
+  function closeSheet(quiet) {
+    if (!$('#sheet-root').innerHTML) return;
+    $('#sheet-root').innerHTML = '';
+    ++sheetTk;
+    document.body.style.overflow = '';
+    lastFocus?.focus?.({ preventScroll: true });
+    if (!quiet) refreshIfChanged();
+  }
+  const sheetOpen = (name) => $(`#sheet-root .sheet[data-name="${name}"]`);
+
+  let toastT;
+  let undoFn = null;
+  function toast(text, undo) {
+    undoFn = undo || null;
+    $('#toast-root').innerHTML = `<div class="toast" role="status">${esc(text)}${undo ? '<button type="button" data-undo>Desfazer</button>' : ''}</div>`;
+    clearTimeout(toastT);
+    toastT = setTimeout(() => { $('#toast-root').innerHTML = ''; undoFn = null; }, undo ? 6000 : 3500);
+  }
+
+  // =====================================================================
+  // Navegação e boas-vindas
+  // =====================================================================
+  function go(screen) {
+    for (const s of $$('[data-screen]')) s.hidden = s.id !== 's-' + screen;
+    for (const t of $$('.tab')) t.setAttribute('aria-current', t.dataset.go === screen ? 'page' : 'false');
+    scrollTo(0, 0);
+    if (screen === 'descobrir') runDiscoveries();
+    if (screen === 'perfil') openProfile();
+    if (screen === 'ajustes') drawSettings();
+  }
+
+  const onbStep = () => (!state.token ? 1 : !state.lb ? 2 : !ready() ? 3 : 0);
+  function showOnboarding() {
+    const s = onbStep();
+    $('#onb').hidden = !s;
+    for (const el of $$('#onb .onb-in')) el.hidden = Number(el.dataset.step) !== s;
+    if (s === 3) {
+      $('#onb-done').disabled = !state.providers.length;
+      $('#onb-prov').innerHTML = provGridHtml('');
+      loadProviders().then(() => { $('#onb-prov').innerHTML = provGridHtml($('#onb-prov-q').value); }).catch((e) => { $('#onb-prov').innerHTML = `<p class="msg err">${esc(e.message)}</p>`; });
+    }
+    if (s === 2) $('#onb-next2').disabled = !state.lb;
+    return s;
+  }
+
+  let started = false;
+  function start() {
+    if (showOnboarding()) return;
+    started = true;
+    drawMoods();
+    drawFilterBar();
+    drawSettings();
+    setTitles();
+    drawWho();
+    restoreOrRun();
+  }
+  function invalidate() { rec.watchlist.sig = ''; listsSig = ''; }
+
+  // =====================================================================
+  // Eventos
+  // =====================================================================
+  $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const senha = $('#key').value;
-    const km = $('#key-msg');
-    if (!senha) { msg(km, 'Digite sua senha.', true); return; }
-    msg(km, 'Entrando…');
+    const senha = $('#senha').value;
+    const lm = $('#login-msg');
+    if (!senha) { msg(lm, 'Digite sua senha.', true); return; }
+    msg(lm, 'Entrando…');
     try {
       const r = await api('/entrar', { method: 'POST', body: JSON.stringify({ senha }) });
-      if (!r.ok) { msg(km, r.body?.erro || 'Não consegui entrar.', true); return; }
+      if (!r.ok) { msg(lm, r.body?.erro || 'Não consegui entrar.', true); return; }
       state.token = r.body.token;
       LS.set('token', state.token, true);
-      $('#key').value = '';
-      msg(km, 'Pronto! Trazendo seus dados…');
+      $('#senha').value = '';
+      msg(lm, 'Pronto! Trazendo seus dados…');
       await pullData();
-      msg(km, 'Pronto! Você entrou.');
-      refreshStatus();
-      drawFilter();
-      drawHidden();
-      setTitles();
-      $('#step-key').open = false;
-      if (!hasData()) $('#step-lb').open = true;
-      else if (!ready()) $('#step-prov').open = true;
-      loadProviders();
-      loadGenreSelect();
-    } catch (err) {
-      msg(km, err.message, true);
-    }
+      msg(lm, '');
+      start();
+    } catch (err) { msg(lm, err.message, true); }
   });
 
-  $('#lb-file').addEventListener('change', async (e) => {
-    const files = [...e.target.files];
-    if (!files.length) return;
-    const lm = $('#lb-msg');
-    msg(lm, 'Lendo arquivo…');
-    try {
-      state.lb = await readExport(files, state.lb || {});
-      LS.set('lb', state.lb);
-      const lb = state.lb;
-      msg(lm, `Pronto! ${lb.watched.length} filmes vistos, ${lb.ratings.length} com nota e ${lb.watchlist.length} na watchlist.`);
+  document.addEventListener('change', async (e) => {
+    const t = e.target;
+    if (t.id === 'onb-file') {
+      const lb = await readFiles(t, $('#onb-file-msg'));
+      if (!lb) return;
+      state.lb = lb;
+      LS.set('lb', lb);
       invalidate();
-      refreshStatus();
-      if (!ready()) { $('#step-lb').open = false; $('#step-prov').open = true; }
-    } catch (err) {
-      msg(lm, err.message || 'Não consegui ler esse arquivo.', true);
+      msg($('#onb-file-msg'), `Pronto! ${lb.watched.length} filmes vistos, ${lb.ratings.length} com nota e ${lb.watchlist.length} na watchlist.`);
+      $('#onb-next2').disabled = false;
     }
-    e.target.value = '';
-  });
-
-  $('#user-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    state.user = $('#lb-user').value.trim().replace(/^@/, '').replace(/^.*letterboxd\.com\//i, '').replace(/\/.*$/, '');
-    LS.set('user', state.user);
-    await loadDiary();
-    invalidate();
-    refreshStatus();
-  });
-
-  $('#off').addEventListener('change', (e) => {
-    state.off = e.target.checked;
-    LS.set('off', state.off);
-    invalidate();
-    refreshStatus();
-    setTitles();
-    msg($('#go-msg'), ready() ? 'Pronto! Toque em "Recomendar filmes".' : '');
-    rerunIfShown();
-  });
-  $('#prov-filter').addEventListener('input', drawProviders);
-  $('#providers').addEventListener('click', (e) => {
-    const b = e.target.closest('.prov');
-    if (!b) return;
-    const p = providers.find((x) => x.id === Number(b.dataset.id));
-    const has = state.providers.some((x) => x.id === p.id);
-    state.providers = has ? state.providers.filter((x) => x.id !== p.id) : [...state.providers, { id: p.id, name: p.name, logo: p.logo }];
-    LS.set('providers', state.providers);
-    if (state.off) { state.off = false; LS.set('off', false); setTitles(); } // marcou um streaming: volta ao modo normal
-    invalidate();
-    drawProviders();
-    refreshStatus();
-    msg($('#go-msg'), ready() ? 'Pronto! Toque em "Recomendar filmes".' : '');
-  });
-
-  $('#duo-name').addEventListener('change', () => {
-    if (!state.partner) return;
-    state.partner.name = $('#duo-name').value.trim();
-    LS.set('partner', state.partner);
-    refreshStatus();
-  });
-  $('#duo-file').addEventListener('change', async (e) => {
-    const files = [...e.target.files];
-    if (!files.length) return;
-    const dm = $('#duo-msg');
-    msg(dm, 'Lendo arquivo…');
-    try {
-      const lb = await readExport(files);
-      state.partner = { name: $('#duo-name').value.trim(), lb };
+    if (t.id === 'lb-file') {
+      const lb = await readFiles(t, $('#lb-msg'));
+      if (!lb) return;
+      state.lb = lb;
+      LS.set('lb', lb);
+      invalidate();
+      msg($('#lb-msg'), `Pronto! ${lb.watched.length} filmes vistos, ${lb.ratings.length} com nota e ${lb.watchlist.length} na watchlist. As sugestões vão ser refeitas.`);
+      drawSettings();
+    }
+    if (t.id === 'duo-file') {
+      const lb = await readFiles(t, $('#duo-msg'));
+      if (!lb) return;
+      state.partner = { name: ($('#duo-name')?.value || state.partner?.name || '').trim(), lb };
       state.duo = true;
       LS.set('partner', state.partner);
       LS.set('duo', true);
-      msg(dm, `Pronto! ${partnerName()}: ${lb.watched.length} filmes vistos e ${lb.watchlist.length} na watchlist. O modo para dois está ligado.`);
       invalidate();
-      refreshStatus();
-    } catch (err) {
-      msg(dm, err.message || 'Não consegui ler esse arquivo.', true);
+      if (sheetOpen('duo')) $('#sheet-root .sb').innerHTML = duoBody();
+      msg($('#duo-msg'), `Pronto! ${partnerName()}: ${lb.watched.length} filmes vistos e ${lb.watchlist.length} na watchlist. O modo para dois está ligado.`);
+      drawWho();
+      drawSettings();
     }
-    e.target.value = '';
+    if (t.id === 'duo-name' && state.partner) {
+      state.partner.name = t.value.trim();
+      LS.set('partner', state.partner);
+      drawWho();
+      drawSettings();
+    }
   });
-  $('#duo-on').addEventListener('change', (e) => {
-    state.duo = e.target.checked;
-    LS.set('duo', state.duo);
-    invalidate();
-    refreshStatus();
-    setTitles();
-    rerunIfShown();
-  });
-  $('#duo-remove').addEventListener('click', () => {
-    state.partner = null;
-    state.duo = false;
-    LS.set('partner', null);
-    LS.set('duo', false);
-    $('#duo-name').value = '';
-    msg($('#duo-msg'), 'Dados da outra pessoa apagados deste aparelho.');
-    invalidate();
-    refreshStatus();
-    setTitles();
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'onb-prov-q') $('#onb-prov').innerHTML = provGridHtml(e.target.value);
+    if (e.target.id === 'sh-prov-q') $('#sh-prov').innerHTML = provGridHtml(e.target.value);
   });
 
-  // filtros
-  $('#seg-dur').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-dur]');
-    if (b) setFilter({ dur: Number(b.dataset.dur) });
-  });
-  $('#seg-mood').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-mood]');
-    if (b) setFilter({ mood: b.dataset.mood });
-  });
-  $('#genre').addEventListener('change', (e) => setFilter({ genre: e.target.value }));
-  $('#f-vote').addEventListener('change', (e) => setFilter({ vote: Number(e.target.value) }));
-  $('#f-dec').addEventListener('change', (e) => setFilter({ dec: e.target.value }));
-  $('#f-country').addEventListener('change', (e) => setFilter({ country: e.target.value }));
-  $('#f-lang').addEventListener('change', (e) => setFilter({ lang: e.target.value }));
-  $('#f-clear').addEventListener('click', () => setFilter({ ...FILTER0 }));
-
-  $('#go').addEventListener('click', run);
-  $('#profile-btn').addEventListener('click', openProfile);
-
-  // cliques nos cartões (inclui o filme do dia)
-  $('main').addEventListener('click', async (e) => {
-    const t = e.target.closest('.trailer-btn');
-    if (t) { openTrailer(t.dataset.yt); return; }
-    const sh = e.target.closest('.share');
-    if (sh) { share(sh.closest('.film')); return; }
-    const op = e.target.closest('.opt');
-    if (op) {
-      const k = op.dataset.k;
-      closeOptions(k);
-      try { await shows[k](Number(op.dataset.id)); } catch (err) { empty(cardOf[k], err.message); }
-      $(`#${cardOf[k]}`).scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.addEventListener('click', async (e) => {
+    const t = e.target;
+    const c = (s) => t.closest(s);
+    let b;
+    if (c('[data-scrim]') && !c('.sheet')) return closeSheet();
+    if (c('[data-close]')) return closeSheet();
+    if ((b = c('[data-undo]'))) { const fn = undoFn; undoFn = null; $('#toast-root').innerHTML = ''; if (fn) fn(); return; }
+    if ((b = c('[data-go]'))) { closeSheet(true); return go(b.dataset.go); }
+    if ((b = c('.acts .opts'))) return openSheet('opcoes', b.dataset.k);
+    if ((b = c('.acts .again'))) return cardAction(b.dataset.k, false);
+    if ((b = c('.acts .nope'))) return cardAction(b.dataset.k, true);
+    if ((b = c('[data-sheet]'))) return openSheet(b.dataset.sheet);
+    if ((b = c('[data-yt]'))) return openSheet('trailer', b.dataset.yt);
+    if ((b = c('.share'))) return share(b.closest('[data-id]'));
+    if ((b = c('[data-film]'))) return openSheet('filme', { id: Number(b.dataset.film), line: b.dataset.line });
+    if ((b = c('[data-pick]'))) {
+      const k = b.dataset.pick;
+      closeSheet(true);
+      const id = cardOf[k];
+      setActs(id, false);
+      wait(id, 'Carregando…');
+      try { await shows[k](Number(b.dataset.id)); } catch (err) { emptyCard(id, err.message); }
+      setActs(id, true);
+      return $(`#${id}`).scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' });
+    }
+    if ((b = c('[data-mood]'))) {
+      toggleMood(b.dataset.mood);
+      if (!c('.sheet')) refreshIfChanged(); // na lista de climas, atualiza ao fechar
       return;
     }
-    const ob = e.target.closest('.opts');
-    if (ob) { toggleOptions(ob.dataset.k, ob); return; }
-    const b = e.target.closest('.actions .again, .actions .nope');
-    if (!b) return;
-    const k = b.dataset.k;
-    const card = $(`#${cardOf[k]}`);
-    if (b.classList.contains('nope')) {
-      const box = card.querySelector('.film');
-      if (!box.dataset.id) return;
-      state.hidden[box.dataset.id] = { t: box.dataset.title, y: box.dataset.year };
-      LS.set('hidden', state.hidden);
-      drawHidden();
+    if (c('[data-surprise]')) return surprise();
+    if (c('[data-clear-mood]')) { state.filter.moods = []; LS.set('filter', state.filter); drawMoods(); return refreshIfChanged(); }
+    if ((b = c('[data-only-mood]'))) { state.filter.moods = [b.dataset.onlyMood]; LS.set('filter', state.filter); drawMoods(); return refreshIfChanged(); }
+    if (c('[data-clear-all]')) { closeSheet(true); return setFilter({ ...FILTER0, moods: [] }); }
+    if ((b = c('[data-dur]'))) return setFilter({ dur: Number(b.dataset.dur) });
+    if ((b = c('[data-fk]'))) {
+      const k = b.dataset.fk;
+      const v = b.dataset.fv;
+      draft[k] = k === 'off' ? v === 'true' : k === 'vote' ? Number(v) : v;
+      for (const x of $$(`[data-fk="${k}"]`)) x.setAttribute('aria-pressed', String(x === b));
+      return;
     }
-    closeOptions(k);
-    const btns = [...card.querySelectorAll('.actions button')];
-    btns.forEach((x) => { x.disabled = true; });
-    try { await shows[k](); } catch (err) { empty(cardOf[k], err.message); }
-    btns.forEach((x) => { x.disabled = false; });
-  });
-  $('#double-again').addEventListener('click', async (e) => {
-    const b = e.currentTarget;
-    b.disabled = true;
-    try { await showDouble(false); } catch (err) { bEmpty('b-double', err.message); }
-    b.disabled = false;
+    if (c('[data-clear-filters]')) {
+      Object.assign(draft, { genre: '', vote: 0, dec: '', country: '', lang: '', off: false });
+      $('#sheet-root .sb').innerHTML = filtrosBody();
+      return;
+    }
+    if (c('[data-apply]')) {
+      const { off, ...rest } = draft;
+      if (off !== state.off) {
+        if (!off && !state.providers.length) { toast('Marque pelo menos um streaming em Ajustes.'); return; }
+        state.off = off;
+        LS.set('off', off);
+        invalidate();
+      }
+      state.filter = { ...state.filter, ...rest };
+      LS.set('filter', state.filter);
+      closeSheet();
+      return;
+    }
+    if ((b = c('[data-prov]'))) return toggleProvider(Number(b.dataset.prov));
+    if ((b = c('[data-unhide]'))) {
+      delete state.hidden[b.dataset.unhide];
+      LS.set('hidden', state.hidden);
+      drawSettings();
+      $('#sheet-root .sb').innerHTML = SHEETS.escondidos().b;
+      return;
+    }
+    if (c('[data-duo-toggle]') || c('#who-btn')) {
+      if (!state.partner?.lb) return;
+      state.duo = !duoOn();
+      LS.set('duo', state.duo);
+      invalidate();
+      drawWho();
+      drawSettings();
+      const tg = $('[data-duo-toggle]');
+      if (tg) { tg.setAttribute('aria-checked', String(duoOn())); return; } // na janela: atualiza ao fechar
+      toast(duoOn() ? `Sugestões para você e ${partnerName()}` : 'Sugestões só para você');
+      return refreshIfChanged();
+    }
+    if (c('[data-duo-remove]')) {
+      const name = partnerName();
+      state.partner = null;
+      state.duo = false;
+      LS.set('partner', null);
+      LS.set('duo', false);
+      invalidate();
+      $('#sheet-root .sb').innerHTML = duoBody();
+      toast(`Os dados de ${name} foram apagados deste aparelho e do servidor.`);
+      drawWho();
+      drawSettings();
+      return;
+    }
+    if (c('#news-x')) { const ch = LS.get('chegou', null); if (ch) { ch.seen = true; LS.set('chegou', ch); } $('#news').hidden = true; return; }
+    if ((b = c('[data-th]'))) { LS.set('tema', b.dataset.th, true); applyTheme(); return drawSettings(); }
+    if (c('#refresh')) { LS.set('hoje', null); return run(); }
+    if ((b = c('.seg3 button'))) {
+      const d = $('#deck');
+      const w = d.firstElementChild.getBoundingClientRect().width;
+      d.scrollTo({ left: Number(b.dataset.k) * (w + 12), behavior: 'smooth' });
+      return;
+    }
+    if (c('#dbl-again')) { const x = c('#dbl-again'); x.disabled = true; try { await ensureLists(); await showDouble(false); } catch (err) { bEmpty('b-double', err.message); } x.disabled = false; return; }
+    if (c('#onb-next2')) { if (!showOnboarding()) start(); return; }
+    if (c('#onb-done')) { if (state.providers.length) start(); return; }
+    if (c('#onb-off')) { state.off = true; LS.set('off', true); start(); return; }
+    if (c('[data-logout]')) { clearTimeout(pushT); await pushData(); clearDevice(); location.reload(); return; }
+    if (c('[data-reset]')) {
+      clearTimeout(pushT);
+      if (state.token) { try { await api('/dados', { method: 'DELETE' }); } catch { /* segue apagando daqui */ } }
+      clearDevice();
+      location.reload();
+    }
   });
 
-  $('#hidden-list').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-show]');
-    if (!b) return;
-    delete state.hidden[b.dataset.show];
-    LS.set('hidden', state.hidden);
-    drawHidden();
-  });
-
-  $('#news').addEventListener('click', (e) => { if (e.target.id === 'news-ok') $('#news').hidden = true; });
-
-  // trailer e perfil (janelas por cima)
-  function openTrailer(key) {
-    if (!/^[\w-]{6,20}$/.test(key)) return;
-    $('#trailer .video').innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${key}?autoplay=1&rel=0" title="Trailer" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
-    $('#trailer').hidden = false;
-    $('#trailer-close').focus();
+  // deslizar os cartões no celular: acompanha as abas e as bolinhas
+  function syncDeck() {
+    const d = $('#deck');
+    const w = d.firstElementChild?.getBoundingClientRect().width || 1;
+    const k = Math.round(d.scrollLeft / (w + 12));
+    $$('.seg3 button').forEach((x, i) => x.setAttribute('aria-selected', String(i === k)));
+    $$('#dots i').forEach((x, i) => x.classList.toggle('on', i === k));
   }
-  function closeTrailer() { $('#trailer .video').innerHTML = ''; $('#trailer').hidden = true; }
-  const closeProfile = () => { $('#perfil').hidden = true; };
-  $('#trailer-close').addEventListener('click', closeTrailer);
-  $('#trailer').addEventListener('click', (e) => { if (e.target.id === 'trailer') closeTrailer(); });
-  $('#perfil-close').addEventListener('click', closeProfile);
-  $('#perfil').addEventListener('click', (e) => { if (e.target.id === 'perfil') closeProfile(); });
-  addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (!$('#trailer').hidden) closeTrailer();
-    else if (!$('#perfil').hidden) closeProfile();
-  });
+  $('#deck').addEventListener('scroll', () => requestAnimationFrame(syncDeck), { passive: true });
+
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+  // Ao fechar ou esconder a aba, manda já para o servidor o que estiver pendente
+  const flush = () => { if (pushT) { clearTimeout(pushT); pushT = null; pushData(true); } };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+  addEventListener('pagehide', flush);
 
   const clearDevice = () => { try { for (const k of Object.keys(localStorage)) if (k.startsWith('rbx:')) localStorage.removeItem(k); } catch { /* ignora */ } };
-  // Sair deste aparelho: apaga só daqui (seus dados continuam no servidor)
-  $('#logout').addEventListener('click', () => { clearDevice(); location.reload(); });
-  // Apagar tudo: do servidor e deste aparelho. Pede um segundo toque para confirmar
-  let resetArmed = null;
-  $('#reset').addEventListener('click', async (e) => {
-    const b = e.currentTarget;
-    if (!resetArmed) {
-      b.textContent = 'Tem certeza? Toque de novo para apagar tudo, também do servidor';
-      resetArmed = setTimeout(() => { resetArmed = null; b.textContent = 'Apagar todos os meus dados'; }, 5000);
-      return;
-    }
-    clearTimeout(pushT);
-    if (state.token) { try { await api('/dados', { method: 'DELETE' }); } catch { /* segue apagando daqui */ } }
-    clearDevice();
-    location.reload();
-  });
 
   // ---------- início ----------
   (async () => {
-    try { localStorage.removeItem('rbx:key'); } catch { /* a chave agora fica só no servidor */ }
+    applyTheme();
+    try { localStorage.removeItem('rbx:key'); localStorage.removeItem('rbx:user'); } catch { /* a chave agora fica só no servidor */ }
     if (oldProvider && !LS.get('providers', null)) LS.set('providers', state.providers, true);
+    drawMoods();
+    drawFilterBar();
+    if (state.token) for (const k of Object.keys(cardOf)) { wait(cardOf[k], 'Carregando…'); setActs(cardOf[k], false); }
     await loadDiary();
-    if (state.token) { try { await pullData(); } catch (e) { msg($('#key-msg'), e.message, true); } }
-    refreshStatus();
-    drawFilter();
-    drawHidden();
-    setTitles();
-    $('#step-key').open = !state.token;
-    $('#step-lb').open = !!state.token && !hasData();
-    $('#step-prov').open = !!state.token && hasData() && !ready();
-    const allSet = state.token && hasData() && ready();
-    if (allSet) msg($('#go-msg'), state.off ? 'Tudo pronto. Modo: fora dos streamings.' : `Tudo pronto. ${state.providers.length === 1 ? 'Streaming: ' + state.providers[0].name : state.providers.length + ' streamings marcados'}.`);
-    loadProviders();
-    loadGenreSelect();
-    // filme do dia já escolhido hoje: mostra logo de cara
-    const daily = LS.get('daily', null);
-    if (state.token && daily && daily.date === todayStr() && !isHidden(daily.id)) renderDaily(daily);
-    // confere em segundo plano se chegou algo da watchlist
-    if (allSet && !duoOn() && !state.off) buildWatchlist().catch(() => {});
+    if (state.token) { try { await pullData(); } catch (e) { toast(e.message); } }
+    start();
   })();
 }
