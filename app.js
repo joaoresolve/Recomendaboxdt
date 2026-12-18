@@ -1267,10 +1267,11 @@
     peopleJob.catch(() => { peopleJob = null; });
     return peopleJob;
   }
-  // Quem você viu 2+ vezes, do que mais curte para o que menos curte
+  // Quem você viu 2+ vezes: primeiro os mais vistos; empate, quem você mais curte
+  const byCount = (a, b) => b.n - a.n || b.w - a.w;
   const rankPeople = (map, wN = {}, st = {}) => [...map.values()].filter((x) => x.films.size >= 2)
     .map((x) => ({ ...x, n: x.films.size, w: wN[x.id] || 0, st: st[x.id] }))
-    .sort((a, b) => b.w - a.w || b.n - a.n);
+    .sort(byCount);
   // Filmes que representam a pessoa: os de nota alta, senão quaisquer vistos
   const titlesOf = (x, k = 2) => {
     const rated = [...new Set((x.st?.films || []).filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating).map((r) => r.name))];
@@ -1343,14 +1344,15 @@
     const scored = (await pool(list, 6, async (x) => {
       const meta = await metaOf(x.m.id);
       if (!meta) return null;
-      const d = meta.d.map(([id]) => who(ppl.dirs, id, dN, stD)).filter(Boolean).sort((a, b) => b.w - a.w)[0];
-      const a = meta.a.map(([id]) => who(ppl.acts, id, aN, stA)).filter(Boolean).sort((p1, p2) => p2.w - p1.w)[0];
+      const d = meta.d.map(([id]) => who(ppl.dirs, id, dN, stD)).filter(Boolean).sort(byCount)[0];
+      const a = meta.a.map(([id]) => who(ppl.acts, id, aN, stA)).filter(Boolean).sort(byCount)[0];
       if (!d && !a) return null;
-      const score = (d ? d.w : 0) + (a ? a.w * 0.6 : 0) + (d ? 0.001 * d.n : 0);
-      const reason = d ? `de ${d.name}${titlesOf(d, 1).length ? `, que dirigiu ${titlesOf(d, 1)[0]}` : ''}` : `com ${a.name}${titlesOf(a, 1).length ? `, de ${titlesOf(a, 1)[0]}` : ''}`;
+      const top = [d, a].filter(Boolean).sort(byCount)[0]; // vale a pessoa mais vista
+      const score = { n: top.n, w: top.w };
+      const reason = top === d ? `de ${d.name}${titlesOf(d, 1).length ? `, que dirigiu ${titlesOf(d, 1)[0]}` : ''}` : `com ${a.name}${titlesOf(a, 1).length ? `, de ${titlesOf(a, 1)[0]}` : ''}`;
       const status = x.now ? 'Em cartaz' : x.m.release_date > today ? `Estreia ${fmtDate(x.m.release_date)}` : 'Em breve';
       return { id: x.m.id, meta, score, line: `${status} · ${reason}` };
-    })).filter(Boolean).sort((a, b) => b.score - a.score);
+    })).filter(Boolean).sort((a, b) => byCount(a.score, b.score));
     if (tk !== discTk) return;
     cineList = scored;
     cineShown = 0;
