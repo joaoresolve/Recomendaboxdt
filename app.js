@@ -12,7 +12,7 @@
   // ---------- armazenamento no navegador ----------
   // Estes dados vão também para o servidor, para ficarem iguais em todos os aparelhos.
   // (Os caches do TMDB ficam só no aparelho, para deixar o app rápido.)
-  const SYNC = ['lb', 'providers', 'off', 'filter', 'hidden', 'partner', 'duo', 'daily', 'wlavail', 'hoje', 'chegou', 'surpresas'];
+  const SYNC = ['lb', 'providers', 'off', 'filter', 'hidden', 'partner', 'duo', 'daily', 'wlavail', 'hoje', 'chegou', 'surpresas', 'ordens'];
   let pushT = null;
   const LS = {
     get(k, d) { try { const v = localStorage.getItem('rbx:' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
@@ -1269,6 +1269,29 @@
   }
   // Quem você viu 2+ vezes: primeiro os mais vistos; empate, quem você mais curte
   const byCount = (a, b) => b.n - a.n || b.w - a.w;
+  const byLike = (a, b) => b.w - a.w || b.n - a.n;
+  // Ordem escolhida em cada lista (fica guardada e sincroniza)
+  const ORD_LBL = { vistos: 'Mais vistos', curtidos: 'Mais curtidos', completar: 'Mais perto de completar' };
+  const ordOf = (k) => LS.get('ordens', {})[k] || 'vistos';
+  const sortBy = (v) => (v === 'curtidos' ? byLike : byCount);
+  const ordChips = (k, opts) => `<div class="opts sort-chips" role="group" aria-label="Ordem">${opts.map((v) => `<button type="button" class="chip press" data-ord="${k}" data-v="${v}" aria-pressed="${ordOf(k) === v}">${ORD_LBL[v]}</button>`).join('')}</div>`;
+  // Filmes já lançados que a pessoa dirigiu (guardado por 7 dias neste aparelho)
+  const credCache = LS.get('cred', {});
+  let credT;
+  async function directedBy(id) {
+    const c = credCache[id];
+    if (c && Date.now() - c.t < 7 * DAY) return c.f;
+    const cr = await tmdb(`/person/${id}/movie_credits`, { language: 'en-US' }); // em inglês, para comparar com os nomes do Letterboxd
+    if (!cr) return null;
+    const today = todayStr();
+    const f = [...new Map((cr.crew || []).filter((x) => x.job === 'Director' && x.release_date && x.release_date <= today)
+      .map((x) => [x.id, [x.id, x.title, x.original_title, x.release_date, x.vote_count || 0]])).values()];
+    credCache[id] = { t: Date.now(), f };
+    clearTimeout(credT);
+    credT = setTimeout(() => LS.set('cred', credCache), 500);
+    return f;
+  }
+  const missingOf = (x, f) => f.filter(([id, title, original_title, release_date]) => !x.films.has(id) && !isSeen({ id, title, original_title, release_date }));
   const rankPeople = (map, wN = {}, st = {}) => [...map.values()].filter((x) => x.films.size >= 2)
     .map((x) => ({ ...x, n: x.films.size, w: wN[x.id] || 0, st: st[x.id] }))
     .sort(byCount);
@@ -1291,25 +1314,45 @@
     filmoList = rankPeople(ppl.dirs, taste?.p.dN, taste?.p.st.d);
     filmoShown = 0;
     if (!filmoList.length) return bEmpty('b-filmo', 'Ainda não há diretor com 2 filmes vistos por você.');
-    $('#b-filmo').innerHTML = '';
+    await renderFilmo(tk);
+  }
+  async function renderFilmo(tk) {
+    const mode = ordOf('filmo');
+    $('#b-filmo').innerHTML = ordChips('filmo', ['vistos', 'curtidos', 'completar']) + '<div id="filmo-list"></div>';
+    const box = $('#filmo-list');
+    if (mode === 'completar') {
+      let done = 0;
+      box.innerHTML = `<p class="bwait">Calculando quanto falta de cada um… 0 de ${filmoList.length}</p>`;
+      await pool(filmoList, 6, async (x) => {
+        let f = null;
+        try { f = await directedBy(x.id); } catch { f = null; }
+        x.left = f && f.length ? missingOf(x, f).length : 1e9;
+        const w = box.querySelector('.bwait');
+        if (w) w.textContent = `Calculando quanto falta de cada um… ${++done} de ${filmoList.length}`;
+      });
+      if (tk !== discTk) return;
+      filmoList.sort((a, b) => (a.left === 0) - (b.left === 0) || a.left - b.left || byCount(a, b));
+    } else filmoList.sort(sortBy(mode));
+    box.innerHTML = '';
+    filmoShown = 0;
     await moreFilmo(tk);
   }
   async function dirBlock(x) {
-    const today = todayStr();
+    let f = null;
+    try { f = await directedBy(x.id); } catch { f = null; }
+    const miss = f && f.length ? missingOf(x, f) : null;
     const avgTxt = x.st ? ` · sua média ${stars(roundHalf(x.st.sum / x.st.n))}` : '';
-    const head = `<div class="dir-h"><span class="avatar" style="background:${tone(x.id)}">${esc(ini(x.name))}</span><div><b>${esc(x.name)}</b><small>Você viu ${x.n} filmes${avgTxt}</small></div></div>`;
-    const cr = await tmdb(`/person/${x.id}/movie_credits`, { language: 'en-US' }).catch(() => null); // em inglês, para comparar com os nomes do Letterboxd
-    const directed = (cr?.crew || []).filter((c) => c.job === 'Director');
-    if (!directed.length) return `${head}<p class="rail-empty">Não consegui ver os filmes dessa pessoa agora.</p>`;
-    const films = [...new Map(directed.filter((c) => c.release_date && c.release_date <= today).map((c) => [c.id, c])).values()]
-      .filter((c) => !x.films.has(c.id) && !isSeen(c) && !isHidden(c.id))
-      .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0)).slice(0, 6);
-    const rows = await pool(films, 5, async (c) => {
-      const m = await metaOf(c.id);
-      return m ? miniBtn(c.id, m, [m.y, await whereLabel(c.id)].filter(Boolean).join(' · ')) : '';
+    const leftTxt = miss ? (miss.length ? ` · faltam ${miss.length}` : ' · completo') : '';
+    const head = `<div class="dir-h"><span class="avatar" style="background:${tone(x.id)}">${esc(ini(x.name))}</span><div><b>${esc(x.name)}</b><small>Você viu ${x.n} filmes${leftTxt}${avgTxt}</small></div></div>`;
+    if (!miss) return `${head}<p class="rail-empty">Não consegui ver os filmes dessa pessoa agora.</p>`;
+    if (!miss.length) return `${head}<p class="rail-empty">Completo! Você já viu todos os filmes dirigidos por essa pessoa.</p>`;
+    const show = miss.filter((c) => !isHidden(c[0])).sort((a, b) => b[4] - a[4]).slice(0, 6);
+    if (!show.length) return `${head}<p class="rail-empty">Os filmes que faltam estão entre os que você escondeu.</p>`;
+    const rows = await pool(show, 5, async ([id]) => {
+      const m = await metaOf(id);
+      return m ? miniBtn(id, m, [m.y, await whereLabel(id)].filter(Boolean).join(' · ')) : '';
     });
-    const html = rows.join('');
-    return `${head}${html ? `<div class="rail">${html}</div>` : '<p class="rail-empty">Você já viu todos os filmes dirigidos por essa pessoa!</p>'}`;
+    return `${head}<div class="rail">${rows.join('')}</div>`;
   }
   async function moreFilmo(tk) {
     const batch = filmoList.slice(filmoShown, filmoShown + 5);
@@ -1317,7 +1360,7 @@
     const blocks = await pool(batch, 3, dirBlock);
     if (tk !== discTk) return;
     $('#b-filmo .filmo-more')?.remove();
-    $('#b-filmo').insertAdjacentHTML('beforeend', blocks.join('')
+    $('#filmo-list')?.insertAdjacentHTML('beforeend', blocks.join('')
       + (filmoShown < filmoList.length ? `<button type="button" class="btn ghost block press filmo-more" data-filmo-more>Mais 5 diretores (faltam ${filmoList.length - filmoShown})</button>` : ''));
   }
 
@@ -1383,8 +1426,8 @@
       profLists = { d: rankPeople(ppl.dirs, t.p.dN, t.p.st.d), a: rankPeople(ppl.acts, t.p.aN, t.p.st.a) };
       profShown = { d: 0, a: 0 };
       box.innerHTML = profileHtml(t);
-      morePeople('d');
-      morePeople('a');
+      drawPeople('d');
+      drawPeople('a');
     } catch (e) { box.innerHTML = `<p class="perfil-wait">${esc(e.message)}</p>`; }
   }
   let profLists = { d: [], a: [] };
@@ -1393,6 +1436,14 @@
     const ts = titlesOf(x);
     return `<div class="person"><span class="avatar" style="background:${tone(x.id)}">${esc(ini(x.name))}</span><div class="txt"><b>${esc(x.name)}</b><small>Você viu ${x.n} filmes${ts.length ? ' · ' + esc(listNames(ts)) : ''}</small></div>${x.st ? `<span class="stars small">${stars(roundHalf(x.st.sum / x.st.n))}</span>` : ''}</div>`;
   };
+  function drawPeople(k) {
+    const box = $(`#p-${k}`);
+    if (!box) return;
+    profLists[k].sort(sortBy(ordOf(k)));
+    profShown[k] = 0;
+    box.innerHTML = profLists[k].length ? ordChips(k, ['vistos', 'curtidos']) : '';
+    morePeople(k);
+  }
   function morePeople(k) {
     const box = $(`#p-${k}`);
     if (!box) return;
@@ -2003,6 +2054,14 @@
     }
     if ((b = c('[data-filmo-more]'))) { b.disabled = true; b.textContent = 'Carregando…'; try { await moreFilmo(discTk); } catch (err) { b.disabled = false; b.textContent = 'Tentar de novo'; } return; }
     if ((b = c('[data-cine-more]'))) { moreCinema(); return; }
+    if ((b = c('[data-ord]'))) {
+      const k = b.dataset.ord;
+      const o = LS.get('ordens', {});
+      o[k] = b.dataset.v;
+      LS.set('ordens', o);
+      if (k === 'filmo') renderFilmo(discTk); else drawPeople(k);
+      return;
+    }
     if ((b = c('[data-more-people]'))) { morePeople(b.dataset.morePeople); return; }
     if (c('#dbl-again')) { const x = c('#dbl-again'); x.disabled = true; try { await ensureLists(); await showDouble(false); } catch (err) { bEmpty('b-double', err.message); } x.disabled = false; return; }
     if (c('#onb-next2')) { if (!showOnboarding()) start(); return; }

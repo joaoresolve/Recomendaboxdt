@@ -389,3 +389,6 @@ label.btn { position: relative; cursor: pointer; }
 .chip { height: 44px; }
 .seg3 button { min-height: 44px; }
 .segctl button { min-height: 44px; }
+
+.sort-chips { margin: 4px 0 10px; }
+.people .sort-chips { margin: 4px 4px 8px; }
