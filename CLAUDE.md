@@ -59,8 +59,8 @@
 - Nota prevista = média das suas notas + afinidade com o perfil + um pouco da nota do público, arredondada para meia estrela. Só aparece com 5 notas ou mais. É uma estimativa.
 - Filme do dia (versão compacta, no topo de Hoje): escolhido entre os 5 melhores de "Você deve gostar" e guardado até o fim do dia (`rbx:daily`).
 - Chegou da watchlist: aviso compacto em Hoje e lista em Descobrir (`rbx:chegou`, sincronizado).
-- Mais descobertas: sessão dupla usa as recomendações do TMDB do 1º filme; filmografia mostra 5 diretores por vez (botão "Mais 5 diretores", sem limite), só os que o João viu 2+ filmes (com ou sem nota), do que ele mais curte para o que menos curte; estreias usa "em cartaz" e "em breve" no Brasil e só mostra filmes de diretores/atores que o João curte.
-- Seu perfil: usa todas as notas do João (mesmo no modo "com alguém"). Verde/vermelho = acima/abaixo da média dele.
+- Mais descobertas: sessão dupla usa as recomendações do TMDB do 1º filme; filmografia mostra 5 diretores por vez (botão "Mais 5 diretores", sem limite), só os que o João viu 2+ filmes (com ou sem nota), do que ele mais curte para o que menos curte; estreias usa "em cartaz" e "em breve" no Brasil (5 páginas de cada), mostra filmes com diretores/atores que o João viu 2+ vezes (com ou sem nota), de quem ele mais curte para quem menos curte, 10 por vez com "Mais estreias".
+- Seu perfil: usa todas as notas do João (mesmo no modo "com alguém"). Diretores e atores: todos que ele viu 2+ vezes (com ou sem nota), do que mais curte para o que menos curte, 5 por vez com "Mais 5". Verde/vermelho = acima/abaixo da média dele.
 - Fora dos streamings: a disponibilidade vem do TMDB (flatrate/free/ads = streaming; rent/buy = lojas). O TMDB não informa preços. Nesse modo o aviso de "chegou na watchlist" não roda.
 
 ## Agentes do projeto (pasta .claude/agents)

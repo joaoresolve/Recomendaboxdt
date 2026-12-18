@@ -1241,31 +1241,53 @@
     $('#b-double').innerHTML = `<article class="panel duo">${miniBtn(a, ma, '1º · ' + wa)}<span class="plus">+</span>${miniBtn(b, mb, '2º · ' + wb)}<div class="duo-foot"><p><b>${esc(why)}</b></p></div></article>`;
   }
 
+  // Diretores e atores de todos os filmes que você viu (com ou sem nota)
+  let peopleJob = null;
+  let peopleSig = '';
+  function seenPeople(progress = () => {}) {
+    const sig = JSON.stringify([state.lb?.at, diaryActive() && state.diary.atualizado]);
+    if (peopleJob && peopleSig === sig) return peopleJob;
+    peopleSig = sig;
+    peopleJob = (async () => {
+      const lb = mine();
+      const items = [...new Map([...lb.watched, ...lb.ratings].map((r) => [keyOf(r.name, r.year), r])).values()];
+      await resolveMany(items, progress);
+      const dirs = new Map();
+      const acts = new Map();
+      const add = (map, id, name, fid) => { if (!map.has(id)) map.set(id, { id, name, films: new Set() }); map.get(id).films.add(fid); };
+      for (const r of items) {
+        const m = cache.search[keyOf(r.name, r.year)];
+        const meta = m && cache.meta[m.id];
+        if (!meta) continue;
+        for (const [id, name] of meta.d) add(dirs, id, name, m.id);
+        for (const [id, name] of meta.a) add(acts, id, name, m.id);
+      }
+      return { dirs, acts, n: items.length };
+    })();
+    peopleJob.catch(() => { peopleJob = null; });
+    return peopleJob;
+  }
+  // Quem você viu 2+ vezes, do que mais curte para o que menos curte
+  const rankPeople = (map, wN = {}, st = {}) => [...map.values()].filter((x) => x.films.size >= 2)
+    .map((x) => ({ ...x, n: x.films.size, w: wN[x.id] || 0, st: st[x.id] }))
+    .sort((a, b) => b.w - a.w || b.n - a.n);
+  // Filmes que representam a pessoa: os de nota alta, senão quaisquer vistos
+  const titlesOf = (x, k = 2) => {
+    const rated = [...new Set((x.st?.films || []).filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating).map((r) => r.name))];
+    const any = [...x.films].map((id) => cache.meta[id]?.t).filter(Boolean);
+    return [...new Set([...rated, ...any])].slice(0, k);
+  };
+
   // Complete a filmografia: diretores com 2 ou mais filmes vistos (com ou sem nota),
   // do que você mais curte para o que menos curte; 5 por vez, com "Mais 5 diretores"
   let filmoList = [];
   let filmoShown = 0;
   async function loadFilmo(tk) {
-    const lb = mine();
-    const seenItems = [...new Map([...lb.watched, ...lb.ratings].map((r) => [keyOf(r.name, r.year), r])).values()];
-    if (!seenItems.length) return bEmpty('b-filmo', 'Envie seus dados do Letterboxd para ver seus diretores.');
+    if (!state.lb) return bEmpty('b-filmo', 'Envie seus dados do Letterboxd para ver seus diretores.');
     const taste = await getTaste(() => {}, { onlyMe: true }).catch(() => null);
-    await resolveMany(seenItems, (d, t) => { if (tk === discTk && d < t) bWait('b-filmo', `Lendo os filmes que você viu: ${d} de ${t}…`); });
+    const ppl = await seenPeople((d, t) => { if (tk === discTk && d < t) bWait('b-filmo', `Lendo os filmes que você viu: ${d} de ${t}…`); });
     if (tk !== discTk) return;
-    const dirs = new Map();
-    for (const r of seenItems) {
-      const m = cache.search[keyOf(r.name, r.year)];
-      const meta = m && cache.meta[m.id];
-      if (!meta) continue;
-      for (const [id, name] of meta.d) {
-        if (!dirs.has(id)) dirs.set(id, { id, name, films: new Set() });
-        dirs.get(id).films.add(m.id);
-      }
-    }
-    const p = taste?.p;
-    filmoList = [...dirs.values()].filter((x) => x.films.size >= 2)
-      .map((x) => ({ ...x, n: x.films.size, w: p?.dN[x.id] || 0, st: p?.st.d[x.id] }))
-      .sort((a, b) => b.w - a.w || b.n - a.n);
+    filmoList = rankPeople(ppl.dirs, taste?.p.dN, taste?.p.st.d);
     filmoShown = 0;
     if (!filmoList.length) return bEmpty('b-filmo', 'Ainda não há diretor com 2 filmes vistos por você.');
     $('#b-filmo').innerHTML = '';
@@ -1298,33 +1320,50 @@
       + (filmoShown < filmoList.length ? `<button type="button" class="btn ghost block press filmo-more" data-filmo-more>Mais 5 diretores (faltam ${filmoList.length - filmoShown})</button>` : ''));
   }
 
-  // Estreias no cinema com diretores ou atores que você curte
+  // Estreias no cinema: filmes em cartaz e em breve no Brasil com diretores ou atores que você viu 2+ vezes,
+  // de quem você mais curte para quem menos curte; 10 por vez, com "Mais estreias"
+  let cineList = [];
+  let cineShown = 0;
   async function loadCinema(tk) {
+    if (!state.lb) return bEmpty('b-cinema', 'Envie seus dados do Letterboxd para ver as estreias.');
     const taste = await getTaste(() => {}, { onlyMe: true }).catch(() => null);
-    if (!taste) return bEmpty('b-cinema', 'Preciso das suas notas para saber seus diretores e atores favoritos.');
-    const p = taste.p;
-    const get = (path) => Promise.all([1, 2].map((page) => tmdb(path, { region: REGION, language: 'en-US', page }))).then((ps) => ps.flatMap((x) => x?.results || []));
+    const ppl = await seenPeople();
+    const dN = taste?.p.dN || {};
+    const aN = taste?.p.aN || {};
+    const stD = taste?.p.st.d || {};
+    const stA = taste?.p.st.a || {};
+    const get = (path) => Promise.all([1, 2, 3, 4, 5].map((page) => tmdb(path, { region: REGION, language: 'en-US', page }).catch(() => null))).then((ps) => ps.flatMap((x) => x?.results || []));
     const [now, soon] = await Promise.all([get('/movie/now_playing'), get('/movie/upcoming')]);
     const items = new Map();
     for (const m of soon) items.set(m.id, { m, now: false });
     for (const m of now) items.set(m.id, { m, now: true });
     const today = todayStr();
     const list = [...items.values()].filter((x) => !isSeen(x.m) && !isHidden(x.m.id));
-    const liked = (src, id) => (src[id]?.films || []).filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating)[0];
+    const who = (map, id, wN, st) => { const x = map.get(id); return x && x.films.size >= 2 ? { ...x, n: x.films.size, w: wN[id] || 0, st: st[id] } : null; };
     const scored = (await pool(list, 6, async (x) => {
       const meta = await metaOf(x.m.id);
       if (!meta) return null;
-      const d = meta.d.filter(([id]) => (p.d[id] || 0) > 0 && liked(p.src.d, id)).sort((a, b) => p.d[b[0]] - p.d[a[0]])[0];
-      const a = meta.a.filter(([id]) => (p.a[id] || 0) > 0 && liked(p.src.a, id)).sort((a1, b1) => p.a[b1[0]] - p.a[a1[0]])[0];
+      const d = meta.d.map(([id]) => who(ppl.dirs, id, dN, stD)).filter(Boolean).sort((a, b) => b.w - a.w)[0];
+      const a = meta.a.map(([id]) => who(ppl.acts, id, aN, stA)).filter(Boolean).sort((p1, p2) => p2.w - p1.w)[0];
       if (!d && !a) return null;
-      const score = (d ? p.d[d[0]] : 0) + (a ? p.a[a[0]] * 0.6 : 0);
-      const reason = d ? `de ${d[1]}, que dirigiu ${liked(p.src.d, d[0]).name}` : `com ${a[1]}, de ${liked(p.src.a, a[0]).name}`;
+      const score = (d ? d.w : 0) + (a ? a.w * 0.6 : 0) + (d ? 0.001 * d.n : 0);
+      const reason = d ? `de ${d.name}${titlesOf(d, 1).length ? `, que dirigiu ${titlesOf(d, 1)[0]}` : ''}` : `com ${a.name}${titlesOf(a, 1).length ? `, de ${titlesOf(a, 1)[0]}` : ''}`;
       const status = x.now ? 'Em cartaz' : x.m.release_date > today ? `Estreia ${fmtDate(x.m.release_date)}` : 'Em breve';
       return { id: x.m.id, meta, score, line: `${status} · ${reason}` };
-    })).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, 8);
+    })).filter(Boolean).sort((a, b) => b.score - a.score);
     if (tk !== discTk) return;
-    if (!scored.length) return bEmpty('b-cinema', 'Nada em cartaz ou chegando com os diretores e atores que você mais curte.');
-    $('#b-cinema').innerHTML = `<div class="rail">${scored.map((x) => miniBtn(x.id, x.meta, x.line)).join('')}</div>`;
+    cineList = scored;
+    cineShown = 0;
+    if (!scored.length) return bEmpty('b-cinema', 'Nada em cartaz ou chegando com diretores e atores que você já viu.');
+    $('#b-cinema').innerHTML = '<div class="rail" id="cine-rail"></div>';
+    moreCinema();
+  }
+  function moreCinema() {
+    const batch = cineList.slice(cineShown, cineShown + 10);
+    cineShown += batch.length;
+    $('#cine-rail').insertAdjacentHTML('beforeend', batch.map((x) => miniBtn(x.id, x.meta, x.line)).join(''));
+    $('#b-cinema .cine-more')?.remove();
+    if (cineShown < cineList.length) $('#b-cinema').insertAdjacentHTML('beforeend', `<button type="button" class="btn ghost block press cine-more" data-cine-more>Mais estreias (faltam ${cineList.length - cineShown})</button>`);
   }
 
   // =====================================================================
@@ -1338,8 +1377,30 @@
       const t = await getTaste((txt) => { box.innerHTML = `<p class="perfil-wait">${esc(txt)}</p>`; }, { onlyMe: true });
       if (!t) { box.innerHTML = '<p class="perfil-wait">Para montar o perfil eu preciso das suas notas (envie o .zip completo do Letterboxd).</p>'; return; }
       await loadGenres().catch(() => {});
+      const ppl = await seenPeople((d, n) => { if (d < n) box.innerHTML = `<p class="perfil-wait">Lendo os filmes que você viu: ${d} de ${n}…</p>`; });
+      profLists = { d: rankPeople(ppl.dirs, t.p.dN, t.p.st.d), a: rankPeople(ppl.acts, t.p.aN, t.p.st.a) };
+      profShown = { d: 0, a: 0 };
       box.innerHTML = profileHtml(t);
+      morePeople('d');
+      morePeople('a');
     } catch (e) { box.innerHTML = `<p class="perfil-wait">${esc(e.message)}</p>`; }
+  }
+  let profLists = { d: [], a: [] };
+  let profShown = { d: 0, a: 0 };
+  const personRow = (x) => {
+    const ts = titlesOf(x);
+    return `<div class="person"><span class="avatar" style="background:${tone(x.id)}">${esc(ini(x.name))}</span><div class="txt"><b>${esc(x.name)}</b><small>Você viu ${x.n} filmes${ts.length ? ' · ' + esc(listNames(ts)) : ''}</small></div>${x.st ? `<span class="stars small">${stars(roundHalf(x.st.sum / x.st.n))}</span>` : ''}</div>`;
+  };
+  function morePeople(k) {
+    const box = $(`#p-${k}`);
+    if (!box) return;
+    const list = profLists[k];
+    box.querySelector('.people-more')?.remove();
+    if (!list.length) { box.innerHTML = '<p class="muted small">Ainda não há ninguém com 2 filmes vistos por você.</p>'; return; }
+    const batch = list.slice(profShown[k], profShown[k] + 5);
+    profShown[k] += batch.length;
+    box.insertAdjacentHTML('beforeend', batch.map(personRow).join('')
+      + (profShown[k] < list.length ? `<button type="button" class="btn ghost block press people-more" data-more-people="${k}">Mais 5 (faltam ${list.length - profShown[k]})</button>` : ''));
   }
   function profileHtml(t) {
     const p = t.p;
@@ -1348,13 +1409,6 @@
     const top = (type, sign, min, k, src = p[type]) => Object.entries(src)
       .filter(([id, w]) => sign * w > 0 && (st[type][id]?.n || 0) >= min)
       .sort((a, b) => sign * (b[1] - a[1])).slice(0, k).map(([id, w]) => ({ id, w, ...st[type][id] }));
-    const filmsOf = (s) => listNames([...new Set(s.films.filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating).map((r) => r.name))].slice(0, 2));
-    const person = (x) => `<div class="person"><span class="avatar" style="background:${tone(x.id)}">${esc(ini(x.name))}</span><div class="txt"><b>${esc(x.name)}</b><small>${plural(x.n, 'filme', 'filmes')}${filmsOf(x) ? ' · ' + esc(filmsOf(x)) : ''}</small></div><span class="stars small">${avg(x)}</span></div>`;
-    const people = (list) => (list.length ? list.map(person).join('') : '<p class="muted small">Ainda não dá para dizer.</p>');
-    let dirs = top('d', 1, 2, 5);
-    if (dirs.length < 3) dirs = top('d', 1, 1, 5);
-    let acts = top('a', 1, 2, 5);
-    if (acts.length < 3) acts = top('a', 1, 1, 5);
     const genres = Object.entries(p.gN).filter(([id]) => (st.g[id]?.n || 0) >= 5).sort((a, b) => b[1] - a[1]).map(([id, w]) => ({ id, w, ...st.g[id] }));
     const gShow = [...genres.slice(0, 6), ...genres.slice(6).filter((x) => x.w < 0).slice(-2)];
     const maxG = Math.max(0.01, ...gShow.map((x) => Math.abs(x.w)));
@@ -1376,8 +1430,8 @@
       </div>
       <p class="muted small">Cada filme conta como "gostei" ou "não gostei" comparando com a sua média.</p>
       <div class="prof-grid">
-        <section><div class="sec-h"><h2>Diretores favoritos</h2></div><div class="panel people">${people(dirs)}</div></section>
-        <section><div class="sec-h"><h2>Atores e atrizes</h2></div><div class="panel people">${people(acts)}</div></section>
+        <section><div class="sec-h"><h2>Diretores favoritos</h2><span class="muted small">Quem você viu 2+ vezes</span></div><div class="panel people" id="p-d"></div></section>
+        <section><div class="sec-h"><h2>Atores e atrizes</h2></div><div class="panel people" id="p-a"></div></section>
         <section><div class="sec-h"><h2>Gêneros</h2><span class="muted small">À direita, sua média</span></div><div class="panel bars">${gShow.map((x) => bar(genreNames[x.id] || 'Gênero', x.w, maxG, avg(x))).join('') || '<p class="muted small">Ainda não dá para dizer.</p>'}</div></section>
         <section><div class="sec-h"><h2>Décadas</h2><span class="muted small">Verde: acima da sua média</span></div><div class="panel bars">${decs.map((x) => bar(decLabel(x.d).replace(/^a/, 'A'), x.w, maxD, avg(x))).join('')}</div></section>
       </div>
@@ -1946,6 +2000,8 @@
       return;
     }
     if ((b = c('[data-filmo-more]'))) { b.disabled = true; b.textContent = 'Carregando…'; try { await moreFilmo(discTk); } catch (err) { b.disabled = false; b.textContent = 'Tentar de novo'; } return; }
+    if ((b = c('[data-cine-more]'))) { moreCinema(); return; }
+    if ((b = c('[data-more-people]'))) { morePeople(b.dataset.morePeople); return; }
     if (c('#dbl-again')) { const x = c('#dbl-again'); x.disabled = true; try { await ensureLists(); await showDouble(false); } catch (err) { bEmpty('b-double', err.message); } x.disabled = false; return; }
     if (c('#onb-next2')) { if (!showOnboarding()) start(); return; }
     if (c('#onb-done')) { if (state.providers.length) start(); return; }
