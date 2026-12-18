@@ -85,7 +85,7 @@ function failed(ip) {
 
 // ---------- ponte para o TMDB ----------
 const ALLOWED = [/^\/search\/movie$/, /^\/movie\/[\w-]+(\/[\w-]+)?$/, /^\/discover\/movie$/, /^\/genre\/movie\/list$/,
-  /^\/watch\/providers\/movie$/, /^\/person\/\d+\/movie_credits$/, /^\/configuration$/, /^\/keyword\/\d+$/];
+  /^\/watch\/providers\/movie$/, /^\/movie\/\d+\/watch\/providers$/, /^\/person\/\d+\/movie_credits$/, /^\/configuration$/, /^\/keyword\/\d+$/];
 const tmdbCache = new Map(); // url -> {t, status, body}
 async function tmdb(path, search) {
   if (!ALLOWED.some((re) => re.test(path))) return { status: 404, body: '{"erro":"caminho não permitido"}' };

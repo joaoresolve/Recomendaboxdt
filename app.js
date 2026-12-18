@@ -189,13 +189,13 @@
   // Onde o filme está disponível no Brasil (guardado por 3 dias)
   async function providersOf(id) {
     const c = cache.prov[id];
-    if (c && c.sn && Date.now() - c.t < 3 * DAY) return c;
+    if (c && c.v === 2 && Date.now() - c.t < 3 * DAY) return c; // v2: as antigas vieram vazias por erro do servidor
     const d = await tmdb(`/movie/${id}/watch/providers`);
     const r = d?.results?.[REGION];
     const streams = r ? [...(r.flatrate || []), ...(r.free || []), ...(r.ads || [])] : [];
     // lojas digitais (alugar ou comprar), sem repetir variações do mesmo nome
     const shop = r ? [...new Set([...(r.rent || []), ...(r.buy || [])].map((p) => p.provider_name))] : [];
-    const v = { t: Date.now(), ids: [...new Set(streams.map((p) => p.provider_id))], sn: [...new Set(streams.map((p) => p.provider_name))], shop, link: r?.link || '' };
+    const v = { v: 2, t: Date.now(), ids: [...new Set(streams.map((p) => p.provider_id))], sn: [...new Set(streams.map((p) => p.provider_name))], shop, link: r?.link || '' };
     cache.prov[id] = v;
     saveCache();
     return v;
@@ -739,7 +739,7 @@
   const cur = {}; // o que está em cada cartão agora: {id, why, rec, m}
 
   // ---------- "Sugestões de hoje": ficam iguais até o João atualizar ----------
-  const todaySig = () => JSON.stringify([state.filter, state.off ? 'off' : state.providers.map((p) => p.id).sort((a, b) => a - b), duoOn(), state.lb?.at || 0, duoOn() ? state.partner?.lb?.at || 0 : 0]);
+  const todaySig = () => JSON.stringify(['v2', state.filter, state.off ? 'off' : state.providers.map((p) => p.id).sort((a, b) => a - b), duoOn(), state.lb?.at || 0, duoOn() ? state.partner?.lb?.at || 0 : 0]);
   function saveToday(k, pick) {
     const h = LS.get('hoje', null);
     if (!h || h.sig !== todaySig()) return;
@@ -1134,8 +1134,8 @@
   async function checkNews(found) {
     const sig = state.providers.map((p) => p.id).sort().join('|');
     const prev = LS.get('wlavail', null);
-    LS.set('wlavail', { sig, ids: found.map((x) => x.id) });
-    if (!prev || prev.sig !== sig) return; // primeira vez ou streamings mudaram: só guarda
+    LS.set('wlavail', { v: 2, sig, ids: found.map((x) => x.id) });
+    if (!prev || prev.sig !== sig || prev.v !== 2) return; // primeira vez ou streamings mudaram: só guarda
     const fresh = found.filter((x) => !prev.ids.includes(x.id) && !isHidden(x.id)).map((x) => x.id);
     if (!fresh.length) return;
     const ch = LS.get('chegou', { items: [] });
