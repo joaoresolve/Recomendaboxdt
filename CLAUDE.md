@@ -58,5 +58,14 @@
 - Seu perfil: usa todas as notas do João (mesmo no modo "com alguém"). Verde/vermelho = acima/abaixo da média dele.
 - Fora dos streamings: a disponibilidade vem do TMDB (flatrate/free/ads = streaming; rent/buy = lojas). O TMDB não informa preços. Nesse modo o aviso de "chegou na watchlist" não roda.
 
+## Agentes do projeto (pasta .claude/agents)
+- `testes`: testa todas as telas (celular/computador, claro/escuro) antes de cada publicação.
+- `qualidade-recomendacoes`: esconde parte das notas e mede se o app acerta o gosto e a nota prevista.
+- `dados-letterboxd-tmdb`: acha filmes não encontrados ou ligados ao filme errado no TMDB.
+- `seguranca`: revisa senha, servidor, dados e o que fica público.
+- `guardiao-regras`: confere cada plano contra estas regras antes de ir para o João.
+- `vigia`: confere site, servidor e diário; roda sozinho uma vez por dia (tarefa agendada) e avisa o João se algo parar.
+- Agentes só analisam e propõem; mudanças continuam precisando do OK do João.
+
 ## Lista de ideias para depois
 - Permitir que outras pessoas usem o app (cada uma com seu acesso), usando a chave do TMDB do servidor.
