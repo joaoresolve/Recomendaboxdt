@@ -392,43 +392,69 @@
       s.sum += r.rating; s.n += 1; s.films.push(r);
     };
     for (const { r, meta } of rated) {
-      const w = r.rating - 3;
+      const w = r.w ?? (r.rating - 3); // nota comparada com a SUA média
       for (const g of meta.g) add('g', g, w, r);
       if (meta.y) add('dec', Math.floor(meta.y / 10) * 10, w, r);
       for (const [id, name] of meta.d) { add('d', id, w, r, name); (p.src.d[id] ||= { name, films: [] }).films.push(r); }
       for (const [id, name] of meta.a) { add('a', id, w, r, name); (p.src.a[id] ||= { name, films: [] }).films.push(r); }
     }
-    const maxAbs = (o) => Math.max(1, ...Object.values(o).map(Math.abs));
-    p.maxG = maxAbs(p.g);
-    p.maxDec = maxAbs(p.dec);
+    // pesos médios por item, com um "freio" para quem aparece em poucos filmes
+    const avgW = (type, k0) => { const o = {}; for (const [k, v] of Object.entries(p[type])) o[k] = v / (p.st[type][k].n + k0); return o; };
+    p.gN = avgW('g', 3); p.decN = avgW('dec', 3); p.dN = avgW('d', 1); p.aN = avgW('a', 1);
+    const maxAbs = (o) => Math.max(0.3, ...Object.values(o).map(Math.abs));
+    p.maxG = maxAbs(p.gN);
+    p.maxDec = maxAbs(p.decN);
     return p;
   }
 
+  // Pede ao servidor os dados de muitos filmes de uma vez (ele guarda tudo na memória dele)
+  async function resolveMany(items, progress) {
+    const uniq = new Map();
+    for (const it of items) uniq.set(keyOf(it.name, it.year), it);
+    const need = [...uniq.entries()].filter(([k]) => {
+      const c = cache.search[k];
+      return !(c === 0 || (c && cache.meta[c.id] && 'l' in cache.meta[c.id]));
+    });
+    let done = uniq.size - need.length;
+    progress(done, uniq.size);
+    const chunks = [];
+    for (let i = 0; i < need.length; i += 50) chunks.push(need.slice(i, i + 50));
+    await pool(chunks, 2, async (chunk) => {
+      const r = await api('/filmes', { method: 'POST', body: JSON.stringify({ itens: chunk.map(([, it]) => ({ name: it.name, year: it.year })) }) });
+      if (!r.ok) throw new Error(r.body?.erro || 'Não consegui buscar seus filmes agora. Tente de novo.');
+      r.body.resultados.forEach((x, i) => {
+        if (!x) return; // não deu agora: fica para a próxima vez
+        cache.search[chunk[i][0]] = x.id ? { id: x.id, g: x.g || [] } : 0;
+        if (x.meta) cache.meta[x.id] = x.meta;
+      });
+      done += chunk.length;
+      progress(done, uniq.size);
+    });
+    saveCache();
+  }
+
   const tasteCache = {};
-  // Lê os filmes que você avaliou (os de nota mais alta e mais baixa) e monta o perfil
+  // Lê TODAS as notas e monta o perfil (cada nota é comparada com a média de quem deu)
   function getTaste(progress = () => {}, opts = {}) {
     const ps = opts.onlyMe ? people().slice(0, 1) : people();
-    const sig = JSON.stringify([!!opts.big, ps.map((p) => p.who), state.lb?.at, ps.length > 1 && state.partner?.lb?.at, diaryActive() && state.diary.atualizado]);
+    const sig = JSON.stringify([ps.map((p) => p.who), state.lb?.at, ps.length > 1 && state.partner?.lb?.at, diaryActive() && state.diary.atualizado]);
     if (tasteCache[sig]) return tasteCache[sig];
     const job = (async () => {
-      const per = opts.big ? { liked: 80, disliked: 40 } : ps.length === 1 ? { liked: 40, disliked: 25 } : { liked: 25, disliked: 15 };
-      const recent = (a, b) => String(b.date).localeCompare(String(a.date));
-      const toRead = [];
       const all = [];
       for (const p of ps) {
-        const rs = p.data.ratings.map((r) => ({ ...r, who: p.who, pname: p.name }));
-        all.push(...rs);
-        toRead.push(...rs.filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating || recent(a, b)).slice(0, per.liked));
-        toRead.push(...rs.filter((r) => r.rating <= 2.5).sort((a, b) => a.rating - b.rating || recent(a, b)).slice(0, per.disliked));
+        const rs = p.data.ratings;
+        if (!rs.length) continue;
+        const mean = rs.reduce((s, r) => s + r.rating, 0) / rs.length;
+        all.push(...rs.map((r) => ({ ...r, who: p.who, pname: p.name, w: r.rating - mean })));
       }
-      if (!toRead.length) return null;
-      let done = 0;
-      const rated = (await pool(toRead, 6, async (r) => {
-        const m = await resolve(r);
-        const meta = m && await metaOf(m.id);
-        progress(`Entendendo ${ps.length > 1 ? 'o gosto de vocês' : 'seu gosto'}: ${++done} de ${toRead.length}…`);
+      if (!all.length) return null;
+      const label = ps.length > 1 ? 'o gosto de vocês' : 'seu gosto';
+      await resolveMany(all, (d, t) => progress(`Entendendo ${label}: ${d} de ${t} filmes…`));
+      const rated = all.map((r) => {
+        const m = cache.search[keyOf(r.name, r.year)];
+        const meta = m && cache.meta[m.id];
         return meta ? { r, m, meta } : null;
-      })).filter(Boolean);
+      }).filter(Boolean);
       return { p: buildProfile(rated), rated, mean: all.reduce((s, r) => s + r.rating, 0) / all.length, n: all.length };
     })();
     tasteCache[sig] = job;
@@ -441,10 +467,10 @@
   function affinity(p, genres, meta) {
     const gs = meta?.g || genres || [];
     const parts = {
-      g: gs.length ? gs.reduce((s, g) => s + (p.g[g] || 0), 0) / gs.length / p.maxG : 0,
-      dec: meta?.y ? (p.dec[Math.floor(meta.y / 10) * 10] || 0) / p.maxDec : 0,
-      d: meta ? clip(meta.d.reduce((s, [id]) => s + (p.d[id] || 0), 0) / 2, -2, 2) : 0,
-      a: meta ? clip(meta.a.reduce((s, [id]) => s + (p.a[id] || 0), 0) / 4, -1.5, 1.5) : 0,
+      g: gs.length ? gs.reduce((s, g) => s + (p.gN[g] || 0), 0) / gs.length / p.maxG : 0,
+      dec: meta?.y ? (p.decN[Math.floor(meta.y / 10) * 10] || 0) / p.maxDec : 0,
+      d: meta ? clip(meta.d.reduce((s, [id]) => s + (p.dN[id] || 0), 0) * 1.2, -2, 2) : 0,
+      a: meta ? clip(meta.a.reduce((s, [id]) => s + (p.aN[id] || 0), 0) * 0.8, -1.5, 1.5) : 0,
     };
     return { parts, total: 1.2 * parts.g + 0.6 * parts.dec + 0.9 * parts.d + 0.6 * parts.a };
   }
@@ -524,8 +550,11 @@
       if (!cands.has(m.id)) cands.set(m.id, { m, rec: 0, because: [], avail: false });
       return cands.get(m.id);
     };
-    // 1) filmes recomendados a partir dos que você avaliou com 4★ ou mais
-    const seeds = rated.filter((x) => x.r.rating >= 4).slice(0, 30);
+    // 1) filmes parecidos com 60 que você avaliou com 4★ ou mais: os 40 de nota mais alta e os 20 mais recentes
+    const recent = (a, b) => String(b.r.date).localeCompare(String(a.r.date));
+    const liked = rated.filter((x) => x.r.rating >= 4);
+    const best40 = [...liked].sort((a, b) => b.r.rating - a.r.rating || recent(a, b)).slice(0, 40);
+    const seeds = [...best40, ...liked.filter((x) => !best40.includes(x)).sort(recent).slice(0, 20)];
     let done = 0;
     await pool(seeds, 5, async ({ r, m }) => {
       const d = await tmdb(`/movie/${m.id}/recommendations`, { language: 'en-US', page: 1 });
@@ -539,7 +568,7 @@
     // 2) bem avaliados nos seus streamings, nos gêneros favoritos (ou nos do filtro)
     const extra = { sort_by: 'vote_average.desc', 'vote_count.gte': 300 };
     if (!f().genre && !f().mood) {
-      const top = Object.entries(p.g).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([g]) => g);
+      const top = Object.entries(p.gN).filter(([g, v]) => v > 0 && p.st.g[g].n >= 5).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([g]) => g);
       if (top.length) extra.with_genres = top.join('|');
     }
     const found = await discover(extra, [1, 2, 3]);
@@ -602,21 +631,21 @@
     const best = (films) => [...new Map(films.map((r) => [r.who + r.name, r])).values()].sort((a, b) => b.rating - a.rating).slice(0, 2);
     const options = [];
     const top = (list, src, w) => list.map(([id]) => src[id] && { s: w[id], ...src[id] }).filter((x) => x && x.s > 0).sort((a, b) => b.s - a.s)[0];
-    const dir = top(c.meta?.d || [], p.src.d, p.d);
+    const dir = top(c.meta?.d || [], p.src.d, p.dN);
     if (dir) {
       const fs = best(dir.films.filter((r) => r.rating >= 3.5));
       if (fs.length) options.push({ s: c.aff.parts.d * 0.9, t: `É de ${dir.name}, que dirigiu ${listNames(fs.map((r) => r.name))}, que ${duoOn() ? 'vocês curtiram' : 'você curtiu'}.` });
     }
     const seeds = best(c.because);
     if (seeds.length) options.push({ s: c.rec, t: `Porque ${gaveAll(seeds.sort((a, b) => (a.who > b.who ? 1 : a.who < b.who ? -1 : 0)))}.` });
-    const act = top(c.meta?.a || [], p.src.a, p.a);
+    const act = top(c.meta?.a || [], p.src.a, p.aN);
     if (act) {
       const fs = best(act.films.filter((r) => r.rating >= 3.5));
       if (fs.length) options.push({ s: c.aff.parts.a * 0.6, t: `Tem ${act.name}, de ${listNames(fs.map((r) => r.name))}, que ${duoOn() ? 'vocês curtiram' : 'você curtiu'}.` });
     }
     if (options.length) return options.sort((a, b) => b.s - a.s)[0].t;
     await loadGenres().catch(() => {});
-    const gs = (c.meta?.g || []).filter((g) => (p.g[g] || 0) > 0).map((g) => genreNames[g]).filter(Boolean).slice(0, 2);
+    const gs = (c.meta?.g || []).filter((g) => (p.gN[g] || 0) > 0).map((g) => genreNames[g]).filter(Boolean).slice(0, 2);
     return gs.length
       ? `Bem avaliado e do tipo que ${duoOn() ? 'vocês mais curtem' : 'você mais curte'}: ${listNames(gs.map((g) => g.toLowerCase()))}.`
       : `Bem avaliado e parecido com os filmes que ${duoOn() ? 'vocês deram' : 'você deu'} nota alta.`;
@@ -935,7 +964,7 @@
     if (!state.token || !hasData()) { box.innerHTML = '<p>Preciso que você entre com sua senha e envie seus dados do Letterboxd (passos 1 e 2).</p>'; return; }
     box.innerHTML = '<p class="wait">Montando seu perfil…</p>';
     try {
-      const t = await getTaste((txt) => { box.innerHTML = `<p class="wait">${esc(txt)}</p>`; }, { onlyMe: true, big: true });
+      const t = await getTaste((txt) => { box.innerHTML = `<p class="wait">${esc(txt)}</p>`; }, { onlyMe: true });
       if (!t) { box.innerHTML = '<p>Para montar o perfil eu preciso das suas notas (ratings.csv).</p>'; return; }
       await loadGenres().catch(() => {});
       box.innerHTML = profileHtml(t);
@@ -945,30 +974,32 @@
     const p = t.p;
     const st = p.st;
     const avg = (s) => stars(roundHalf(s.sum / s.n));
-    const top = (type, sign, min, k) => Object.entries(p[type])
+    const top = (type, sign, min, k, src = p[type]) => Object.entries(src)
       .filter(([id, w]) => sign * w > 0 && (st[type][id]?.n || 0) >= min)
       .sort((a, b) => sign * (b[1] - a[1])).slice(0, k).map(([id, w]) => ({ id, w, ...st[type][id] }));
     const filmsOf = (s) => listNames([...new Set(s.films.filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating).map((r) => r.name))].slice(0, 3));
     const who = (list) => (list.length ? `<ul>${list.map((x) => `<li><b>${esc(x.name)}</b> — média ${avg(x)} em ${x.n} ${x.n === 1 ? 'filme' : 'filmes'}${filmsOf(x) ? `: ${esc(filmsOf(x))}` : ''}</li>`).join('')}</ul>` : '<p class="note">Ainda não dá para dizer.</p>');
-    const dirs = top('d', 1, 1, 5);
+    let dirs = top('d', 1, 2, 5);
+    if (dirs.length < 3) dirs = top('d', 1, 1, 5);
     let acts = top('a', 1, 2, 5);
     if (acts.length < 3) acts = top('a', 1, 1, 5);
-    const genres = top('g', 1, 1, 6);
+    const genres = top('g', 1, 5, 6, p.gN);
     const maxG = Math.max(1, ...genres.map((x) => x.w));
-    const decs = Object.keys(p.dec).map(Number).sort((a, b) => a - b).map((d) => ({ d, w: p.dec[d], ...st.dec[d] }));
+    const decs = Object.keys(p.decN).map(Number).sort((a, b) => a - b).map((d) => ({ d, w: p.decN[d], ...st.dec[d] }));
     const maxD = Math.max(1, ...decs.map((x) => Math.abs(x.w)));
-    const badG = top('g', -1, 1, 3);
-    const badD = top('d', -1, 1, 3);
+    const badG = top('g', -1, 5, 3, p.gN);
+    let badD = top('d', -1, 2, 3);
+    if (!badD.length) badD = top('d', -1, 1, 3);
     const bar = (label, w, max, right) => `<div class="bar"><span>${esc(label)}</span><i class="${w < 0 ? 'neg' : ''}" style="width:${Math.max(4, Math.round((Math.abs(w) / max) * 100))}%"></i><span>${esc(right)}</span></div>`;
     return `
-      <p>Baseado em ${t.rated.length} filmes que você avaliou (os de nota mais alta e mais baixa). Sua nota média é <b>${stars(roundHalf(t.mean))}</b>.</p>
+      <p>Baseado nas suas <b>${t.n}</b> notas (${t.rated.length} filmes encontrados no TMDB). Sua nota média é <b>${stars(roundHalf(t.mean))}</b>. Cada filme conta como "gostei" ou "não gostei" comparando com essa média.</p>
       <h3>Diretores favoritos</h3>${who(dirs)}
       <h3>Atores e atrizes favoritos</h3>${who(acts)}
       <h3>Gêneros que você mais curte</h3>
       <p class="note">À direita, a sua nota média em cada um.</p>
       <div class="bars">${genres.map((x) => bar(genreNames[x.id] || 'Gênero', x.w, maxG, avg(x))).join('') || '<p class="note">Ainda não dá para dizer.</p>'}</div>
       <h3>Décadas</h3>
-      <p class="note">Verde: você costuma gostar. Vermelho: costuma não gostar.</p>
+      <p class="note">Verde: você costuma dar nota acima da sua média. Vermelho: abaixo.</p>
       <div class="bars">${decs.map((x) => bar(decLabel(x.d), x.w, maxD, avg(x))).join('')}</div>
       <h3>Costuma não curtir</h3>
       ${badG.length || badD.length ? `<ul>${[...badG.map((x) => `<li>${esc(genreNames[x.id] || 'Gênero')} — média ${avg(x)}</li>`), ...badD.map((x) => `<li>Filmes de <b>${esc(x.name)}</b> — média ${avg(x)}</li>`)].join('')}</ul>` : '<p class="note">Nada que se repita.</p>'}`;

@@ -39,6 +39,7 @@
 ## Como o app funciona (para quem for mexer no código)
 - Servidor: pasta `servidor/` (Node + Postgres), publicado no Railway em https://recomendaboxdt-production.up.railway.app (Root Directory `servidor`, porta 8080). Variáveis no Railway: `SENHA`, `TMDB_KEY`, `DATABASE_URL` (referência do Postgres) e, opcional, `ORIGEM`.
   - `POST /entrar` (senha → crachá válido por 1 ano; 5 erros = 15 min de bloqueio), `GET/PUT/DELETE /dados` (um registro só), `GET /tmdb/...` (ponte para o TMDB, só caminhos permitidos, com cache de 10 min).
+  - `POST /filmes` (até 60 filmes {name, year} por vez): "memória de filmes" no banco (tabela `rbx_filmes`, 60 dias) com o filme do TMDB e seus dados (título pt-BR, pôster, gêneros, diretores, 5 atores, ano, duração, nota, país, idioma). Assim os aparelhos não refazem o trabalho.
   - Trocar a `SENHA` no Railway desconecta todos os aparelhos.
 - No app, a constante `SERVIDOR` em app.js aponta para o Railway. As chaves em `SYNC` vão para o servidor a cada mudança; os caches do TMDB ficam só no aparelho.
 - Versão dos arquivos: `index.html` carrega `style.css?v=N` e `app.js?v=N`. A cada publicação que mude esses arquivos, aumente o N, senão o navegador do João continua com a versão antiga.
@@ -47,13 +48,13 @@
 - No aparelho, tudo fica no `localStorage` com prefixo `rbx:` (crachá, cópia dos dados sincronizados e caches do TMDB).
 - Diário automático: `.github/workflows/atualizar-diario.yml` roda `scripts/atualizar-diario.mjs pikolinobr` a cada 6 horas e acumula os filmes em `dados/diario.json`. O app só usa esse arquivo se o usuário digitado no passo 2 for o mesmo do arquivo.
 - "Já visto" = watched.csv + ratings.csv + diário, comparando nome + ano (±1) e o id do TMDB.
-- "Você deve gostar": perfil de gêneros, diretores, atores e décadas, com peso (nota − 3); junta recomendações do TMDB a partir dos filmes com 4★ ou mais e os bem avaliados nos gêneros favoritos; só mostra se combinar de verdade.
+- "Você deve gostar": perfil com TODAS as notas (aprovado em 17/12/2026). Cada nota é comparada com a média de quem deu (nota − média); gêneros, décadas, diretores e atores usam o peso médio por filme, com um "freio" para quem aparece pouco. Busca parecidos a partir de 60 filmes com 4★ ou mais (os 40 de nota mais alta + 20 mais recentes) e dos bem avaliados nos gêneros favoritos; só mostra se combinar de verdade.
 - Filtro do dia (duração e gênero) vale para os três cartões. O mesmo filme não aparece em dois cartões.
 - Clima = conjuntos de gêneros do TMDB (tabela `MOODS` em app.js). Nota mínima usa a média do público no TMDB (0 a 10).
 - Nota prevista = média das suas notas + afinidade com o perfil + um pouco da nota do público, arredondada para meia estrela. Só aparece com 5 notas ou mais. É uma estimativa.
 - Filme do dia: escolhido entre os 5 melhores de "Você deve gostar" na primeira recomendação do dia e guardado até o fim do dia (`rbx:daily`).
 - Mais descobertas: sessão dupla usa as recomendações do TMDB do 1º filme; filmografia usa os 3 diretores com maior peso no perfil; estreias usa "em cartaz" e "em breve" no Brasil e só mostra filmes de diretores/atores que o João curte.
-- Seu perfil: lê até 80 filmes bem avaliados e 40 mal avaliados (só do João, mesmo no modo "com alguém").
+- Seu perfil: usa todas as notas do João (mesmo no modo "com alguém"). Verde/vermelho = acima/abaixo da média dele.
 - Fora dos streamings: a disponibilidade vem do TMDB (flatrate/free/ads = streaming; rent/buy = lojas). O TMDB não informa preços. Nesse modo o aviso de "chegou na watchlist" não roda.
 
 ## Lista de ideias para depois

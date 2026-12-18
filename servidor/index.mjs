@@ -39,6 +39,7 @@ async function setup() {
   if (!db) { secret = crypto.randomBytes(32).toString('hex'); return; }
   await db.query(`create table if not exists rbx_config (chave text primary key, valor text not null)`);
   await db.query(`create table if not exists rbx_dados (id int primary key, conteudo jsonb not null, atualizado timestamptz not null default now())`);
+  await db.query(`create table if not exists rbx_filmes (chave text primary key, conteudo jsonb not null, atualizado timestamptz not null default now())`);
   let r = await db.query(`select valor from rbx_config where chave = 'segredo'`);
   if (!r.rows.length) {
     await db.query(`insert into rbx_config (chave, valor) values ('segredo', $1) on conflict do nothing`, [crypto.randomBytes(32).toString('hex')]);
@@ -104,6 +105,91 @@ async function tmdb(path, search) {
     if (tmdbCache.size > 3000) tmdbCache.delete(tmdbCache.keys().next().value);
   }
   return out;
+}
+
+// ---------- memória de filmes ----------
+// Guarda, para cada filme do Letterboxd, qual é o filme no TMDB e seus dados (gêneros, diretores, elenco...).
+// São dados públicos; ficam guardados por 60 dias para que cada aparelho não precise buscar tudo de novo.
+const memLocal = new Map(); // usado só quando não há banco (testes)
+async function memGet(keys) {
+  const out = new Map();
+  if (!keys.length) return out;
+  if (!db) { for (const k of keys) if (memLocal.has(k)) out.set(k, memLocal.get(k)); return out; }
+  const r = await db.query(`select chave, conteudo from rbx_filmes where chave = any($1) and atualizado > now() - interval '60 days'`, [keys]);
+  for (const row of r.rows) out.set(row.chave, row.conteudo);
+  return out;
+}
+async function memSet(k, v) {
+  if (!db) { memLocal.set(k, v); return; }
+  await db.query(`insert into rbx_filmes (chave, conteudo, atualizado) values ($1, $2, now())
+    on conflict (chave) do update set conteudo = excluded.conteudo, atualizado = now()`, [k, JSON.stringify(v)]);
+}
+// mesma regra do app para comparar nomes
+const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+const yearOf = (d) => (d ? parseInt(String(d).slice(0, 4), 10) || null : null);
+async function tmdbJson(path, params) {
+  const r = await tmdb(path, '?' + new URLSearchParams(params).toString());
+  if (r.status === 404) return null;
+  if (r.status !== 200) throw new Error('tmdb ' + r.status);
+  return JSON.parse(r.body);
+}
+async function findFilm(item) {
+  const tries = item.year ? [{ primary_release_year: item.year }, { year: item.year }, {}] : [{}];
+  for (const extra of tries) {
+    const d = await tmdbJson('/search/movie', { query: item.name, include_adult: 'false', language: 'en-US', ...extra });
+    const res = d?.results || [];
+    if (!res.length) continue;
+    const n = norm(item.name);
+    const best = res.find((m) => norm(m.title) === n || norm(m.original_title) === n) || res[0];
+    return { id: best.id, g: best.genre_ids || [] };
+  }
+  return 0;
+}
+async function filmData(id) {
+  const d = await tmdbJson(`/movie/${id}`, { append_to_response: 'credits', language: 'pt-BR' });
+  if (!d) return null;
+  return {
+    t: d.title || d.original_title || '',
+    p: d.poster_path || '',
+    g: (d.genres || []).map((g) => g.id),
+    d: (d.credits?.crew || []).filter((x) => x.job === 'Director').slice(0, 3).map((x) => [x.id, x.name]),
+    a: (d.credits?.cast || []).slice(0, 5).map((x) => [x.id, x.name]),
+    y: yearOf(d.release_date),
+    r: d.runtime || null,
+    v: d.vote_average || 0,
+    c: d.origin_country?.length ? d.origin_country : (d.production_countries || []).map((x) => x.iso_3166_1),
+    l: d.original_language || '',
+  };
+}
+async function pool(items, n, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  const worker = async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } };
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+  return out;
+}
+// Recebe até 60 filmes {name, year} e devolve {id, meta} de cada um (ou null se não achar)
+async function films(items) {
+  const keyB = (it) => 'busca:' + norm(it.name) + '|' + (parseInt(it.year, 10) || '');
+  const found = await memGet(items.map(keyB));
+  const ids = await pool(items, 8, async (it) => {
+    const k = keyB(it);
+    if (found.has(k)) return found.get(k);
+    let v;
+    try { v = await findFilm(it); } catch { return null; } // falhou agora: tenta de novo outra vez
+    await memSet(k, v);
+    return v;
+  });
+  const metaKeys = [...new Set(ids.filter(Boolean).map((x) => 'meta:' + x.id))];
+  const metas = await memGet(metaKeys);
+  await pool(metaKeys.filter((k) => !metas.has(k)), 8, async (k) => {
+    try {
+      const m = await filmData(k.slice(5));
+      if (m) { metas.set(k, m); await memSet(k, m); }
+    } catch { /* tenta de novo outra vez */ }
+  });
+  return ids.map((x) => (x === null ? null : x ? { id: x.id, g: x.g, meta: metas.get('meta:' + x.id) || null } : { id: 0 }));
 }
 
 // ---------- http ----------
@@ -181,6 +267,15 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true });
       }
       return send(res, 405, { erro: 'Método não permitido.' });
+    }
+
+    if (path === '/filmes' && req.method === 'POST') {
+      if (!TMDB_KEY) return send(res, 500, { erro: 'A chave do TMDB ainda não foi configurada no Railway.' });
+      let itens;
+      try { itens = JSON.parse(await readBody(req)).itens; } catch { itens = null; }
+      if (!Array.isArray(itens) || itens.length > 60) return send(res, 400, { erro: 'Lista de filmes inválida.' });
+      const clean = itens.map((x) => ({ name: String(x?.name || '').slice(0, 300), year: parseInt(x?.year, 10) || null }));
+      return send(res, 200, { resultados: await films(clean) });
     }
 
     if (path.startsWith('/tmdb/') && req.method === 'GET') {
