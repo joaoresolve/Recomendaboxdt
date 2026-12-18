@@ -85,7 +85,7 @@ function failed(ip) {
 
 // ---------- ponte para o TMDB ----------
 const ALLOWED = [/^\/search\/movie$/, /^\/movie\/[\w-]+(\/[\w-]+)?$/, /^\/discover\/movie$/, /^\/genre\/movie\/list$/,
-  /^\/watch\/providers\/movie$/, /^\/person\/\d+\/movie_credits$/, /^\/configuration$/];
+  /^\/watch\/providers\/movie$/, /^\/person\/\d+\/movie_credits$/, /^\/configuration$/, /^\/keyword\/\d+$/];
 const tmdbCache = new Map(); // url -> {t, status, body}
 async function tmdb(path, search) {
   if (!ALLOWED.some((re) => re.test(path))) return { status: 404, body: '{"erro":"caminho não permitido"}' };
@@ -147,7 +147,7 @@ async function findFilm(item) {
   return 0;
 }
 async function filmData(id) {
-  const d = await tmdbJson(`/movie/${id}`, { append_to_response: 'credits', language: 'pt-BR' });
+  const d = await tmdbJson(`/movie/${id}`, { append_to_response: 'credits,keywords', language: 'pt-BR' });
   if (!d) return null;
   return {
     t: d.title || d.original_title || '',
@@ -160,6 +160,8 @@ async function filmData(id) {
     v: d.vote_average || 0,
     c: d.origin_country?.length ? d.origin_country : (d.production_countries || []).map((x) => x.iso_3166_1),
     l: d.original_language || '',
+    k: (d.keywords?.keywords || []).map((x) => x.id), // palavras-chave (usadas pelos climas)
+    n: d.vote_count || 0,
   };
 }
 async function pool(items, n, fn) {
@@ -183,6 +185,7 @@ async function films(items) {
   });
   const metaKeys = [...new Set(ids.filter(Boolean).map((x) => 'meta:' + x.id))];
   const metas = await memGet(metaKeys);
+  for (const [k, v] of metas) if (!v || !('k' in v)) metas.delete(k); // guardados antes das palavras-chave: busca de novo
   await pool(metaKeys.filter((k) => !metas.has(k)), 8, async (k) => {
     try {
       const m = await filmData(k.slice(5));
@@ -247,6 +250,15 @@ const server = http.createServer(async (req, res) => {
   const path = url.pathname;
   try {
     if (path === '/' || path === '/saude') return send(res, 200, { ok: true, servico: 'Recomendaboxdt' });
+
+    // Nomes das palavras-chave do TMDB (informação pública), para conferir os climas
+    if (path === '/palavras' && req.method === 'GET') {
+      const ids = (url.searchParams.get('ids') || '').split(',').map((x) => parseInt(x, 10)).filter(Boolean).slice(0, 40);
+      const out = await pool(ids, 8, async (id) => {
+        try { const d = await tmdbJson(`/keyword/${id}`, {}); return [id, d?.name || null]; } catch { return [id, null]; }
+      });
+      return send(res, 200, Object.fromEntries(out));
+    }
 
     if (path === '/entrar' && req.method === 'POST') {
       const ip = ipOf(req);
