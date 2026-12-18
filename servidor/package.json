@@ -1,0 +1,17 @@
+{
+  "name": "recomendaboxdt-servidor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Servidor pessoal do Recomendaboxdt: senha, dados sincronizados e ponte para o TMDB.",
+  "type": "module",
+  "main": "index.mjs",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "pg": "8.13.1"
+  }
+}
