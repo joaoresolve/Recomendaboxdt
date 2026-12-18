@@ -635,10 +635,10 @@
     // 2) bem avaliados nos seus streamings, nos gêneros favoritos (ou nos do filtro)
     const extra = { sort_by: 'vote_average.desc', 'vote_count.gte': 300 };
     if (!f().genre && !f().moods.length) {
-      const top = Object.entries(p.gN).filter(([g, v]) => v > 0 && p.st.g[g].n >= 5).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([g]) => g);
+      const top = Object.entries(p.gN).filter(([g, v]) => v > 0 && p.st.g[g].n >= 5).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([g]) => g); // todos os gêneros que você curte (até 6)
       if (top.length) extra.with_genres = top.join('|');
     }
-    const found = await discover(extra, [1, 2, 3]);
+    const found = await discover(extra, [1, 2, 3, 4, 5]);
     for (const x of found) add(x).avail = !state.off; // no modo normal, a busca já veio dos seus streamings
 
     // 3) ordenar: primeiro uma nota rápida, depois a completa (com diretores, atores e duração) para os melhores
@@ -648,6 +648,16 @@
     let list = [...cands.values()].filter((c) => !isSeen(c.m) && !matches(listKeys, c.m) && passesQuick(c.m));
     for (const c of list) c.score = c.rec + affinity(p, c.m.genre_ids, null).total + quality(c.m);
     list.sort((a, b) => b.score - a.score);
+    // confere onde passam os 300 que mais combinam (antes eram só 70, e com poucos streamings podia não sobrar nenhum)
+    list = list.slice(0, 300);
+    done = 0;
+    const avail = await pool(list, 8, async (c) => {
+      const ok = c.avail || await fits(c.m.id).catch(() => false);
+      progress(`Conferindo onde passam: ${++done} de ${list.length}…`);
+      return ok;
+    });
+    list = list.filter((c, k) => avail[k]);
+    for (const c of list) c.avail = true;
     list = list.slice(0, 70);
     done = 0;
     await pool(list, 6, async (c) => {
@@ -1017,7 +1027,7 @@
       const c = h.cards[k];
       const id = cardOf[k];
       if (!c) { bad.push(k); return; }
-      if (c.empty) { emptyCard(id, c.empty, emptyExtra()); setActs(id, true); return; }
+      if (c.empty) { bad.push(k); return; } // cartão vazio: tenta de novo ao abrir
       if (isHidden(c.id) || seenIds.has(c.id) || (c.m && isSeen({ id: c.id, ...c.m }))) { bad.push(k); return; }
       try { await renderFilm(id, c.id, c.why, { rec: c.rec }); cur[k] = c; } catch { bad.push(k); return; }
       setActs(id, true);
