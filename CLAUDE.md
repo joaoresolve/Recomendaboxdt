@@ -14,9 +14,9 @@
 ## Dados
 - Letterboxd: eu subo o ZIP ou os CSVs da exportação (watched, ratings, watchlist). Não faça scraping do site.
 - Streaming e filmes: use a API do TMDB (watch providers, região BR). A chave fica num lugar seguro e não aparece no código.
-  - Combinado: a chave é colada no próprio app e fica salva só no navegador do aparelho. Nunca vai para o GitHub.
+  - Combinado: a chave fica só no servidor do Railway (variável TMDB_KEY). O app nunca vê a chave.
 - Guarde meus dados só para mim e deixe um botão para apagar tudo.
-  - Combinado: os dados ficam só no navegador de cada aparelho (celular e computador são separados).
+  - Combinado: os dados ficam no servidor do Railway, protegidos pela senha do João, e iguais em todos os aparelhos. Botões "Sair deste aparelho" e "Apagar todos os meus dados" (apaga do servidor também).
 
 ## Como trabalhar comigo
 - Antes de mudar algo, me mostre um plano curto: o que será adicionado, removido e modificado. Só comece depois do meu OK.
@@ -34,11 +34,17 @@
 - "Qual streaming vale a pena" ficou de fora (o João não quis).
 - Modo "Fora dos streamings" (passo 3): só filmes que não estão em NENHUM streaming no Brasil. O cartão diz onde alugar/comprar ou, se não houver loja digital, sugere procurar em mídia física. Sem botão de busca de mídia física (o João não quis).
 
+- Acesso único pelo Railway (aprovado em 17/12/2026): o João entra com uma senha em cada aparelho e os dados sincronizam. O app é só do João por enquanto.
+
 ## Como o app funciona (para quem for mexer no código)
+- Servidor: pasta `servidor/` (Node + Postgres), publicado no Railway em https://recomendaboxdt-production.up.railway.app (Root Directory `servidor`, porta 8080). Variáveis no Railway: `SENHA`, `TMDB_KEY`, `DATABASE_URL` (referência do Postgres) e, opcional, `ORIGEM`.
+  - `POST /entrar` (senha → crachá válido por 1 ano; 5 erros = 15 min de bloqueio), `GET/PUT/DELETE /dados` (um registro só), `GET /tmdb/...` (ponte para o TMDB, só caminhos permitidos, com cache de 10 min).
+  - Trocar a `SENHA` no Railway desconecta todos os aparelhos.
+- No app, a constante `SERVIDOR` em app.js aponta para o Railway. As chaves em `SYNC` vão para o servidor a cada mudança; os caches do TMDB ficam só no aparelho.
 - Versão dos arquivos: `index.html` carrega `style.css?v=N` e `app.js?v=N`. A cada publicação que mude esses arquivos, aumente o N, senão o navegador do João continua com a versão antiga.
 - Site estático no GitHub Pages: `index.html`, `style.css`, `app.js`, `manifest.webmanifest`, `icones/`. Sem servidor e sem etapa de build.
 - Bibliotecas por CDN: JSZip (ler o .zip) e PapaParse (ler os CSVs).
-- Tudo do usuário fica no `localStorage` com prefixo `rbx:` (chave, .zip, usuário, streamings, filtro, filmes escondidos, pessoa do modo "com alguém" e caches do TMDB).
+- No aparelho, tudo fica no `localStorage` com prefixo `rbx:` (crachá, cópia dos dados sincronizados e caches do TMDB).
 - Diário automático: `.github/workflows/atualizar-diario.yml` roda `scripts/atualizar-diario.mjs pikolinobr` a cada 6 horas e acumula os filmes em `dados/diario.json`. O app só usa esse arquivo se o usuário digitado no passo 2 for o mesmo do arquivo.
 - "Já visto" = watched.csv + ratings.csv + diário, comparando nome + ano (±1) e o id do TMDB.
 - "Você deve gostar": perfil de gêneros, diretores, atores e décadas, com peso (nota − 3); junta recomendações do TMDB a partir dos filmes com 4★ ou mais e os bem avaliados nos gêneros favoritos; só mostra se combinar de verdade.
@@ -51,4 +57,4 @@
 - Fora dos streamings: a disponibilidade vem do TMDB (flatrate/free/ads = streaming; rent/buy = lojas). O TMDB não informa preços. Nesse modo o aviso de "chegou na watchlist" não roda.
 
 ## Lista de ideias para depois
-(vazia)
+- Permitir que outras pessoas usem o app (cada uma com seu acesso), usando a chave do TMDB do servidor.

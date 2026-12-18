@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <header class="top">
@@ -33,12 +33,12 @@
 
   <section id="setup" class="panel">
     <details id="step-key" open>
-      <summary><span class="n">1</span> Chave do TMDB <span class="ok" id="ok-key"></span></summary>
+      <summary><span class="n">1</span> Entrar <span class="ok" id="ok-key"></span></summary>
       <div class="body">
-        <p class="hint">Crie uma conta grátis em <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org → Configurações → API</a> e cole aqui a <b>API Key</b>. Ela fica salva só neste aparelho.</p>
+        <p class="hint">Digite a senha que você criou no Railway. É só uma vez em cada aparelho: depois, tudo fica igual no celular e no computador.</p>
         <form id="key-form" class="row">
-          <input id="key" type="password" autocomplete="off" placeholder="Cole sua chave do TMDB" aria-label="Chave do TMDB">
-          <button type="submit">Salvar</button>
+          <input id="key" type="password" autocomplete="current-password" placeholder="Sua senha" aria-label="Sua senha">
+          <button type="submit">Entrar</button>
         </form>
         <p class="msg" id="key-msg"></p>
       </div>
@@ -204,10 +204,10 @@
 </main>
 
 <footer class="wrap foot">
-  <p>Sua chave, seu .zip e suas escolhas ficam salvos só neste aparelho. O GitHub só guarda o diário público do Letterboxd configurado no projeto.</p>
+  <p>Seus dados ficam guardados no seu servidor (Railway), protegidos pela sua senha, e aparecem iguais em todos os seus aparelhos. O GitHub só guarda o diário público do Letterboxd configurado no projeto.</p>
   <p><b>Ícone na tela do celular:</b> no iPhone, toque em Compartilhar → Adicionar à Tela de Início. No Android, toque em ⋮ → Adicionar à tela inicial.</p>
   <p>Dados de filmes e de onde assistir: <a href="https://www.themoviedb.org" target="_blank" rel="noopener">TMDB</a> e JustWatch. Este app usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.</p>
-  <p><button id="reset" type="button" class="link">Apagar meus dados deste aparelho</button></p>
+  <p><button id="logout" type="button" class="link">Sair deste aparelho</button> · <button id="reset" type="button" class="link">Apagar todos os meus dados</button></p>
 </footer>
 
 <div id="perfil" class="modal sheet" hidden role="dialog" aria-modal="true" aria-labelledby="perfil-title">
@@ -229,6 +229,6 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

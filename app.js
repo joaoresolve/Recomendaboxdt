@@ -1,6 +1,7 @@
 'use strict';
 {
-  const API = 'https://api.themoviedb.org/3';
+  // Endereço do servidor no Railway (senha, dados sincronizados e ponte para o TMDB)
+  const SERVIDOR = 'https://recomendaboxdt-production.up.railway.app';
   const IMG = 'https://image.tmdb.org/t/p/';
   const REGION = 'BR';
   const $ = (s) => document.querySelector(s);
@@ -9,14 +10,21 @@
   const DAY = 864e5;
 
   // ---------- armazenamento no navegador ----------
+  // Estes dados vão também para o servidor, para ficarem iguais em todos os aparelhos.
+  // (Os caches do TMDB ficam só no aparelho, para deixar o app rápido.)
+  const SYNC = ['lb', 'user', 'providers', 'off', 'filter', 'hidden', 'partner', 'duo', 'daily', 'wlavail'];
+  let pushT = null;
   const LS = {
     get(k, d) { try { const v = localStorage.getItem('rbx:' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
-    set(k, v) { try { localStorage.setItem('rbx:' + k, JSON.stringify(v)); } catch { /* cheio ou bloqueado */ } },
+    set(k, v, quiet) {
+      try { localStorage.setItem('rbx:' + k, JSON.stringify(v)); } catch { /* cheio ou bloqueado */ }
+      if (!quiet && SYNC.includes(k)) { clearTimeout(pushT); pushT = setTimeout(() => pushData(), 1200); }
+    },
   };
   const FILTER0 = { dur: 0, genre: '', mood: '', vote: 0, dec: '', country: '', lang: '' };
   const oldProvider = LS.get('provider', null); // versão 1 guardava um streaming só
   const state = {
-    key: LS.get('key', ''),
+    token: LS.get('token', ''), // crachá dado pelo servidor depois da senha
     providers: LS.get('providers', oldProvider ? [oldProvider] : []), // [{id, name, logo}]
     lb: LS.get('lb', null), // {ratings, watched, watchlist, at}
     user: LS.get('user', ''),
@@ -60,23 +68,68 @@
     return out;
   }
 
-  // ---------- TMDB ----------
+  // ---------- servidor ----------
+  function loggedOut() {
+    state.token = '';
+    try { localStorage.removeItem('rbx:token'); } catch { /* ignora */ }
+    refreshStatus();
+    $('#step-key').open = true;
+  }
+  async function api(path, opts = {}) {
+    const headers = { ...(opts.body ? { 'content-type': 'application/json' } : {}), ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) };
+    let r;
+    try { r = await fetch(SERVIDOR + path, { ...opts, headers }); } catch { throw new Error('Não consegui falar com o seu servidor. Confira sua internet e tente de novo.'); }
+    let body = null;
+    try { body = await r.json(); } catch { /* sem corpo */ }
+    if (r.status === 401 && path !== '/entrar') { loggedOut(); throw new Error('Entre de novo com sua senha (passo 1).'); }
+    return { status: r.status, ok: r.ok, body };
+  }
+  // Junta os dados deste aparelho e manda para o servidor
+  let pushing = Promise.resolve();
+  function pushData() {
+    if (!state.token) return pushing;
+    const dados = {};
+    for (const k of SYNC) { const v = LS.get(k, undefined); if (v !== undefined) dados[k] = v; }
+    pushing = pushing.then(() => api('/dados', { method: 'PUT', body: JSON.stringify({ dados }) })).catch(() => {});
+    return pushing;
+  }
+  // Traz os dados do servidor para este aparelho (o servidor manda)
+  function applyRemote(d) {
+    for (const k of SYNC) {
+      if (k in d) LS.set(k, d[k], true);
+      else try { localStorage.removeItem('rbx:' + k); } catch { /* ignora */ }
+    }
+    state.lb = LS.get('lb', null);
+    state.user = LS.get('user', '');
+    state.providers = LS.get('providers', []);
+    state.off = LS.get('off', false);
+    state.filter = { ...FILTER0, ...LS.get('filter', {}) };
+    state.hidden = LS.get('hidden', {});
+    state.partner = LS.get('partner', null);
+    state.duo = LS.get('duo', false);
+    invalidate();
+  }
+  async function pullData() {
+    if (!state.token) return;
+    const r = await api('/dados');
+    if (!r.ok) throw new Error(r.body?.erro || 'Não consegui ler seus dados no servidor.');
+    if (r.body.dados) applyRemote(r.body.dados);
+    else if (state.lb || state.providers.length) await pushData(); // servidor vazio: leva o que já está neste aparelho
+  }
+
+  // ---------- TMDB (pelo servidor, que guarda a chave) ----------
   async function tmdb(path, params = {}) {
-    const url = new URL(API + path);
-    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, v);
-    const headers = { accept: 'application/json' };
-    const key = state.key.trim();
-    if (!key) throw new Error('Falta a chave do TMDB (passo 1).');
-    if (key.startsWith('eyJ')) headers.Authorization = 'Bearer ' + key;
-    else url.searchParams.set('api_key', key);
+    if (!state.token) throw new Error('Entre com sua senha (passo 1).');
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, v);
+    const qs = q.toString();
     for (let attempt = 0; attempt < 4; attempt++) {
       let r;
-      try { r = await fetch(url, { headers }); } catch { await sleep(800); continue; }
+      try { r = await api('/tmdb' + path + (qs ? '?' + qs : '')); } catch (e) { if (!state.token) throw e; await sleep(800); continue; }
       if (r.status === 429) { await sleep(1000 * (attempt + 1)); continue; }
-      if (r.status === 401) throw new Error('O TMDB não aceitou a chave. Confira o passo 1.');
       if (r.status === 404) return null;
-      if (!r.ok) throw new Error('O TMDB está com problema agora. Tente de novo em instantes.');
-      return r.json();
+      if (!r.ok) throw new Error(r.body?.erro || 'O TMDB está com problema agora. Tente de novo em instantes.');
+      return r.body;
     }
     throw new Error('Não consegui falar com o TMDB. Confira sua internet e tente de novo.');
   }
@@ -879,7 +932,7 @@
     const box = $('#perfil .sheet-body');
     $('#perfil').hidden = false;
     $('#perfil-close').focus();
-    if (!state.key || !hasData()) { box.innerHTML = '<p>Preciso da chave do TMDB e dos seus dados do Letterboxd (passos 1 e 2).</p>'; return; }
+    if (!state.token || !hasData()) { box.innerHTML = '<p>Preciso que você entre com sua senha e envie seus dados do Letterboxd (passos 1 e 2).</p>'; return; }
     box.innerHTML = '<p class="wait">Montando seu perfil…</p>';
     try {
       const t = await getTaste((txt) => { box.innerHTML = `<p class="wait">${esc(txt)}</p>`; }, { onlyMe: true, big: true });
@@ -933,7 +986,7 @@
     const go = $('#go');
     const gm = $('#go-msg');
     if (running) return;
-    if (!state.key) { msg(gm, 'Falta a chave do TMDB (passo 1).', true); $('#step-key').open = true; return; }
+    if (!state.token) { msg(gm, 'Entre com sua senha (passo 1).', true); $('#step-key').open = true; return; }
     if (!hasData()) { msg(gm, 'Falta enviar seus dados do Letterboxd (passo 2).', true); $('#step-lb').open = true; return; }
     if (!ready()) { msg(gm, 'Marque pelo menos um streaming ou ligue "Fora dos streamings" (passo 3).', true); $('#step-prov').open = true; return; }
     running = true;
@@ -992,7 +1045,7 @@
   let providers = [];
   async function loadProviders() {
     const pm = $('#prov-msg');
-    if (!state.key) { $('#providers').innerHTML = ''; msg(pm, 'Os serviços aparecem aqui depois do passo 1.'); return; }
+    if (!state.token) { $('#providers').innerHTML = ''; msg(pm, 'Os serviços aparecem aqui depois que você entrar (passo 1).'); return; }
     msg(pm, 'Carregando serviços…');
     try {
       const d = await tmdb('/watch/providers/movie', { watch_region: REGION, language: 'pt-BR' });
@@ -1017,7 +1070,7 @@
   }
 
   async function loadGenreSelect() {
-    if (!state.key) return;
+    if (!state.token) return;
     try {
       await loadGenres();
       const sel = $('#genre');
@@ -1056,7 +1109,7 @@
   }
 
   function refreshStatus() {
-    $('#ok-key').textContent = state.key ? '✓ pronta' : '';
+    $('#ok-key').textContent = state.token ? '✓ conectado' : '';
     const lb = mine();
     const n = new Set([...lb.watched, ...lb.ratings].map((r) => keyOf(r.name, r.year))).size;
     $('#ok-lb').textContent = hasData() ? `✓ ${n} filmes` : '';
@@ -1070,7 +1123,7 @@
     $('#duo-on').checked = duoOn();
     if (state.partner && document.activeElement !== $('#duo-name')) $('#duo-name').value = state.partner.name || '';
     $('#lb-user').value = state.user;
-    $('#profile-btn').hidden = !(state.key && lb.ratings.length);
+    $('#profile-btn').hidden = !(state.token && lb.ratings.length);
     const um = $('#user-msg');
     if (!state.user) msg(um, 'Com o usuário, os filmes novos do seu diário entram sozinhos, sem exportar de novo.');
     else if (diaryActive()) msg(um, `Atualização automática ligada. Última leitura do diário: ${when(state.diary.atualizado)}.`);
@@ -1083,24 +1136,29 @@
   // ---------- eventos ----------
   $('#key-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const v = $('#key').value.trim();
+    const senha = $('#key').value;
     const km = $('#key-msg');
-    if (!v) { msg(km, 'Cole a chave no campo acima.', true); return; }
-    const old = state.key;
-    state.key = v;
-    msg(km, 'Testando a chave…');
+    if (!senha) { msg(km, 'Digite sua senha.', true); return; }
+    msg(km, 'Entrando…');
     try {
-      await tmdb('/configuration');
-      LS.set('key', v);
+      const r = await api('/entrar', { method: 'POST', body: JSON.stringify({ senha }) });
+      if (!r.ok) { msg(km, r.body?.erro || 'Não consegui entrar.', true); return; }
+      state.token = r.body.token;
+      LS.set('token', state.token, true);
       $('#key').value = '';
-      msg(km, 'Chave funcionando!');
+      msg(km, 'Pronto! Trazendo seus dados…');
+      await pullData();
+      msg(km, 'Pronto! Você entrou.');
       refreshStatus();
+      drawFilter();
+      drawHidden();
+      setTitles();
       $('#step-key').open = false;
       if (!hasData()) $('#step-lb').open = true;
+      else if (!ready()) $('#step-prov').open = true;
       loadProviders();
       loadGenreSelect();
     } catch (err) {
-      state.key = old;
       msg(km, err.message, true);
     }
   });
@@ -1290,37 +1348,44 @@
     else if (!$('#perfil').hidden) closeProfile();
   });
 
-  // Apagar tudo: pede um segundo toque para confirmar
+  const clearDevice = () => { try { for (const k of Object.keys(localStorage)) if (k.startsWith('rbx:')) localStorage.removeItem(k); } catch { /* ignora */ } };
+  // Sair deste aparelho: apaga só daqui (seus dados continuam no servidor)
+  $('#logout').addEventListener('click', () => { clearDevice(); location.reload(); });
+  // Apagar tudo: do servidor e deste aparelho. Pede um segundo toque para confirmar
   let resetArmed = null;
-  $('#reset').addEventListener('click', (e) => {
+  $('#reset').addEventListener('click', async (e) => {
     const b = e.currentTarget;
     if (!resetArmed) {
-      b.textContent = 'Tem certeza? Toque de novo para apagar tudo';
-      resetArmed = setTimeout(() => { resetArmed = null; b.textContent = 'Apagar meus dados deste aparelho'; }, 5000);
+      b.textContent = 'Tem certeza? Toque de novo para apagar tudo, também do servidor';
+      resetArmed = setTimeout(() => { resetArmed = null; b.textContent = 'Apagar todos os meus dados'; }, 5000);
       return;
     }
-    try { for (const k of Object.keys(localStorage)) if (k.startsWith('rbx:')) localStorage.removeItem(k); } catch { /* ignora */ }
+    clearTimeout(pushT);
+    if (state.token) { try { await api('/dados', { method: 'DELETE' }); } catch { /* segue apagando daqui */ } }
+    clearDevice();
     location.reload();
   });
 
   // ---------- início ----------
   (async () => {
-    if (oldProvider && !LS.get('providers', null)) LS.set('providers', state.providers);
+    try { localStorage.removeItem('rbx:key'); } catch { /* a chave agora fica só no servidor */ }
+    if (oldProvider && !LS.get('providers', null)) LS.set('providers', state.providers, true);
     await loadDiary();
+    if (state.token) { try { await pullData(); } catch (e) { msg($('#key-msg'), e.message, true); } }
     refreshStatus();
     drawFilter();
     drawHidden();
     setTitles();
-    $('#step-key').open = !state.key;
-    $('#step-lb').open = !!state.key && !hasData();
-    $('#step-prov').open = !!state.key && hasData() && !ready();
-    const allSet = state.key && hasData() && ready();
+    $('#step-key').open = !state.token;
+    $('#step-lb').open = !!state.token && !hasData();
+    $('#step-prov').open = !!state.token && hasData() && !ready();
+    const allSet = state.token && hasData() && ready();
     if (allSet) msg($('#go-msg'), state.off ? 'Tudo pronto. Modo: fora dos streamings.' : `Tudo pronto. ${state.providers.length === 1 ? 'Streaming: ' + state.providers[0].name : state.providers.length + ' streamings marcados'}.`);
     loadProviders();
     loadGenreSelect();
     // filme do dia já escolhido hoje: mostra logo de cara
     const daily = LS.get('daily', null);
-    if (state.key && daily && daily.date === todayStr() && !isHidden(daily.id)) renderDaily(daily);
+    if (state.token && daily && daily.date === todayStr() && !isHidden(daily.id)) renderDaily(daily);
     // confere em segundo plano se chegou algo da watchlist
     if (allSet && !duoOn() && !state.off) buildWatchlist().catch(() => {});
   })();
