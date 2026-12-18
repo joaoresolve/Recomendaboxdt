@@ -59,7 +59,7 @@
 - Nota prevista = média das suas notas + afinidade com o perfil + um pouco da nota do público, arredondada para meia estrela. Só aparece com 5 notas ou mais. É uma estimativa.
 - Filme do dia (versão compacta, no topo de Hoje): escolhido entre os 5 melhores de "Você deve gostar" e guardado até o fim do dia (`rbx:daily`).
 - Chegou da watchlist: aviso compacto em Hoje e lista em Descobrir (`rbx:chegou`, sincronizado).
-- Mais descobertas: sessão dupla usa as recomendações do TMDB do 1º filme; filmografia usa os 3 diretores com maior peso no perfil; estreias usa "em cartaz" e "em breve" no Brasil e só mostra filmes de diretores/atores que o João curte.
+- Mais descobertas: sessão dupla usa as recomendações do TMDB do 1º filme; filmografia mostra 5 diretores por vez (botão "Mais 5 diretores", sem limite), só os que o João viu 2+ filmes (com ou sem nota), do que ele mais curte para o que menos curte; estreias usa "em cartaz" e "em breve" no Brasil e só mostra filmes de diretores/atores que o João curte.
 - Seu perfil: usa todas as notas do João (mesmo no modo "com alguém"). Verde/vermelho = acima/abaixo da média dele.
 - Fora dos streamings: a disponibilidade vem do TMDB (flatrate/free/ads = streaming; rent/buy = lojas). O TMDB não informa preços. Nesse modo o aviso de "chegou na watchlist" não roda.
 

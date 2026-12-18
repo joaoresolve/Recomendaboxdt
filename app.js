@@ -1241,32 +1241,61 @@
     $('#b-double').innerHTML = `<article class="panel duo">${miniBtn(a, ma, '1º · ' + wa)}<span class="plus">+</span>${miniBtn(b, mb, '2º · ' + wb)}<div class="duo-foot"><p><b>${esc(why)}</b></p></div></article>`;
   }
 
-  // Complete a filmografia dos seus 3 diretores favoritos
+  // Complete a filmografia: diretores com 2 ou mais filmes vistos (com ou sem nota),
+  // do que você mais curte para o que menos curte; 5 por vez, com "Mais 5 diretores"
+  let filmoList = [];
+  let filmoShown = 0;
   async function loadFilmo(tk) {
+    const lb = mine();
+    const seenItems = [...new Map([...lb.watched, ...lb.ratings].map((r) => [keyOf(r.name, r.year), r])).values()];
+    if (!seenItems.length) return bEmpty('b-filmo', 'Envie seus dados do Letterboxd para ver seus diretores.');
     const taste = await getTaste(() => {}, { onlyMe: true }).catch(() => null);
-    if (!taste) return bEmpty('b-filmo', 'Preciso das suas notas para saber seus diretores favoritos.');
-    const p = taste.p;
-    const dirs = Object.entries(p.d).filter(([id, w]) => w > 0 && p.st.d[id]).sort((a, b) => b[1] - a[1]).slice(0, 3);
-    if (!dirs.length) return bEmpty('b-filmo', 'Ainda não sei quais diretores você mais curte.');
+    await resolveMany(seenItems, (d, t) => { if (tk === discTk && d < t) bWait('b-filmo', `Lendo os filmes que você viu: ${d} de ${t}…`); });
+    if (tk !== discTk) return;
+    const dirs = new Map();
+    for (const r of seenItems) {
+      const m = cache.search[keyOf(r.name, r.year)];
+      const meta = m && cache.meta[m.id];
+      if (!meta) continue;
+      for (const [id, name] of meta.d) {
+        if (!dirs.has(id)) dirs.set(id, { id, name, films: new Set() });
+        dirs.get(id).films.add(m.id);
+      }
+    }
+    const p = taste?.p;
+    filmoList = [...dirs.values()].filter((x) => x.films.size >= 2)
+      .map((x) => ({ ...x, n: x.films.size, w: p?.dN[x.id] || 0, st: p?.st.d[x.id] }))
+      .sort((a, b) => b.w - a.w || b.n - a.n);
+    filmoShown = 0;
+    if (!filmoList.length) return bEmpty('b-filmo', 'Ainda não há diretor com 2 filmes vistos por você.');
+    $('#b-filmo').innerHTML = '';
+    await moreFilmo(tk);
+  }
+  async function dirBlock(x) {
     const today = todayStr();
-    const blocks = await pool(dirs, 3, async ([id]) => {
-      const st = p.st.d[id];
-      const cr = await tmdb(`/person/${id}/movie_credits`, { language: 'en-US' }).catch(() => null); // em inglês, para comparar com os nomes do Letterboxd
-      const head = `<div class="dir-h"><span class="avatar" style="background:${tone(id)}">${esc(ini(st.name))}</span><div><b>${esc(st.name)}</b><small>Sua média ${stars(roundHalf(st.sum / st.n))} em ${plural(st.n, 'filme', 'filmes')}</small></div></div>`;
-      const directed = (cr?.crew || []).filter((x) => x.job === 'Director');
-      if (!directed.length) return `${head}<p class="rail-empty">Não consegui ver os filmes dessa pessoa agora.</p>`;
-      const films = [...new Map((cr?.crew || []).filter((x) => x.job === 'Director' && x.release_date && x.release_date <= today).map((x) => [x.id, x])).values()]
-        .filter((x) => !isSeen(x) && !isHidden(x.id))
-        .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0)).slice(0, 6);
-      const rows = await pool(films, 5, async (x) => {
-        const m = await metaOf(x.id);
-        return m ? miniBtn(x.id, m, [m.y, await whereLabel(x.id)].filter(Boolean).join(' · ')) : '';
-      });
-      const html = rows.join('');
-      return `${head}
-        ${html ? `<div class="rail">${html}</div>` : '<p class="rail-empty">Você já viu todos os filmes dirigidos por essa pessoa!</p>'}`;
+    const avgTxt = x.st ? ` · sua média ${stars(roundHalf(x.st.sum / x.st.n))}` : '';
+    const head = `<div class="dir-h"><span class="avatar" style="background:${tone(x.id)}">${esc(ini(x.name))}</span><div><b>${esc(x.name)}</b><small>Você viu ${x.n} filmes${avgTxt}</small></div></div>`;
+    const cr = await tmdb(`/person/${x.id}/movie_credits`, { language: 'en-US' }).catch(() => null); // em inglês, para comparar com os nomes do Letterboxd
+    const directed = (cr?.crew || []).filter((c) => c.job === 'Director');
+    if (!directed.length) return `${head}<p class="rail-empty">Não consegui ver os filmes dessa pessoa agora.</p>`;
+    const films = [...new Map(directed.filter((c) => c.release_date && c.release_date <= today).map((c) => [c.id, c])).values()]
+      .filter((c) => !x.films.has(c.id) && !isSeen(c) && !isHidden(c.id))
+      .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0)).slice(0, 6);
+    const rows = await pool(films, 5, async (c) => {
+      const m = await metaOf(c.id);
+      return m ? miniBtn(c.id, m, [m.y, await whereLabel(c.id)].filter(Boolean).join(' · ')) : '';
     });
-    if (tk === discTk) $('#b-filmo').innerHTML = blocks.join('');
+    const html = rows.join('');
+    return `${head}${html ? `<div class="rail">${html}</div>` : '<p class="rail-empty">Você já viu todos os filmes dirigidos por essa pessoa!</p>'}`;
+  }
+  async function moreFilmo(tk) {
+    const batch = filmoList.slice(filmoShown, filmoShown + 5);
+    filmoShown += batch.length;
+    const blocks = await pool(batch, 3, dirBlock);
+    if (tk !== discTk) return;
+    $('#b-filmo .filmo-more')?.remove();
+    $('#b-filmo').insertAdjacentHTML('beforeend', blocks.join('')
+      + (filmoShown < filmoList.length ? `<button type="button" class="btn ghost block press filmo-more" data-filmo-more>Mais 5 diretores (faltam ${filmoList.length - filmoShown})</button>` : ''));
   }
 
   // Estreias no cinema com diretores ou atores que você curte
@@ -1916,6 +1945,7 @@
       d.scrollTo({ left: Number(b.dataset.k) * (w + 12), behavior: 'smooth' });
       return;
     }
+    if ((b = c('[data-filmo-more]'))) { b.disabled = true; b.textContent = 'Carregando…'; try { await moreFilmo(discTk); } catch (err) { b.disabled = false; b.textContent = 'Tentar de novo'; } return; }
     if (c('#dbl-again')) { const x = c('#dbl-again'); x.disabled = true; try { await ensureLists(); await showDouble(false); } catch (err) { bEmpty('b-double', err.message); } x.disabled = false; return; }
     if (c('#onb-next2')) { if (!showOnboarding()) start(); return; }
     if (c('#onb-done')) { if (state.providers.length) start(); return; }
