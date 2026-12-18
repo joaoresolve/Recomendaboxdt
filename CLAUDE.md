@@ -30,6 +30,8 @@
 - Atualização automática pelo feed (RSS) do diário do Letterboxd, lida por uma tarefa do GitHub (opção A). O arquivo `dados/diario.json` fica público no repositório: o João aprovou, porque o diário já é público no Letterboxd.
 - Não fazer scraping, nem por serviço de terceiros. A watchlist continua vindo só do .zip.
 - O aviso de "chegou na watchlist" aparece só dentro do app (não há notificação no celular, porque isso exigiria servidor).
+- Pacote 3 (aprovado em 17/12/2026): filtros extras (nota, década, país, idioma) dentro de "Mais filtros", botões de clima, nota prevista nos cartões, "Ver mais opções" (até 10), compartilhar, filme do dia, seção "Mais descobertas" (sessão dupla, complete a filmografia, estreias no cinema) e tela "Seu perfil de cinéfilo".
+- "Qual streaming vale a pena" ficou de fora (o João não quis).
 - Modo "Fora dos streamings" (passo 3): só filmes que não estão em NENHUM streaming no Brasil. O cartão diz onde alugar/comprar ou, se não houver loja digital, sugere procurar em mídia física. Sem botão de busca de mídia física (o João não quis).
 
 ## Como o app funciona (para quem for mexer no código)
@@ -41,6 +43,11 @@
 - "Já visto" = watched.csv + ratings.csv + diário, comparando nome + ano (±1) e o id do TMDB.
 - "Você deve gostar": perfil de gêneros, diretores, atores e décadas, com peso (nota − 3); junta recomendações do TMDB a partir dos filmes com 4★ ou mais e os bem avaliados nos gêneros favoritos; só mostra se combinar de verdade.
 - Filtro do dia (duração e gênero) vale para os três cartões. O mesmo filme não aparece em dois cartões.
+- Clima = conjuntos de gêneros do TMDB (tabela `MOODS` em app.js). Nota mínima usa a média do público no TMDB (0 a 10).
+- Nota prevista = média das suas notas + afinidade com o perfil + um pouco da nota do público, arredondada para meia estrela. Só aparece com 5 notas ou mais. É uma estimativa.
+- Filme do dia: escolhido entre os 5 melhores de "Você deve gostar" na primeira recomendação do dia e guardado até o fim do dia (`rbx:daily`).
+- Mais descobertas: sessão dupla usa as recomendações do TMDB do 1º filme; filmografia usa os 3 diretores com maior peso no perfil; estreias usa "em cartaz" e "em breve" no Brasil e só mostra filmes de diretores/atores que o João curte.
+- Seu perfil: lê até 80 filmes bem avaliados e 40 mal avaliados (só do João, mesmo no modo "com alguém").
 - Fora dos streamings: a disponibilidade vem do TMDB (flatrate/free/ads = streaming; rent/buy = lojas). O TMDB não informa preços. Nesse modo o aviso de "chegou na watchlist" não roda.
 
 ## Lista de ideias para depois

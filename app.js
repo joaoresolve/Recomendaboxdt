@@ -13,6 +13,7 @@
     get(k, d) { try { const v = localStorage.getItem('rbx:' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
     set(k, v) { try { localStorage.setItem('rbx:' + k, JSON.stringify(v)); } catch { /* cheio ou bloqueado */ } },
   };
+  const FILTER0 = { dur: 0, genre: '', mood: '', vote: 0, dec: '', country: '', lang: '' };
   const oldProvider = LS.get('provider', null); // versão 1 guardava um streaming só
   const state = {
     key: LS.get('key', ''),
@@ -22,11 +23,11 @@
     partner: LS.get('partner', null), // {name, lb}
     duo: LS.get('duo', false),
     hidden: LS.get('hidden', {}), // id -> {t, y}
-    filter: LS.get('filter', { dur: 0, genre: '' }),
+    filter: { ...FILTER0, ...LS.get('filter', {}) },
     off: LS.get('off', false), // modo "fora dos streamings"
     diary: null, // dados/diario.json
   };
-  // search: nome|ano -> {id, g}; prov: id -> onde assistir; meta: id -> gêneros, diretores, elenco, ano, duração
+  // search: nome|ano -> {id, g}; prov: id -> onde assistir; meta: id -> dados do filme (título em português, gêneros, diretores...)
   const cache = { search: LS.get('search', {}), prov: LS.get('prov', {}), meta: LS.get('meta', {}) };
   let saveT;
   const saveCache = () => {
@@ -40,11 +41,16 @@
     .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
   const yearOf = (d) => (d ? parseInt(String(d).slice(0, 4), 10) || null : null);
   const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const roundHalf = (x) => Math.round(x * 2) / 2;
   const stars = (r) => '★'.repeat(Math.floor(r)) + (r % 1 ? '½' : '');
   const msg = (el, text, err) => { el.textContent = text || ''; el.classList.toggle('err', !!err); };
   const listNames = (a) => (a.length <= 1 ? a.join('') : a.slice(0, -1).join(', ') + ' e ' + a[a.length - 1]);
   const keyOf = (name, year) => norm(name) + '|' + (year || '');
   const when = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const fmtDate = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : '');
+  const hash = (s) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const decLabel = (d) => (d >= 2000 ? `anos ${d}` : `anos ${String(d).slice(2)}`);
 
   async function pool(items, n, fn) {
     const out = new Array(items.length);
@@ -95,18 +101,23 @@
     return found;
   }
 
-  // Gêneros, diretores, 5 primeiros atores, ano e duração de um filme
+  // Dados de um filme: título em português, pôster, gêneros, diretores, 5 primeiros atores, ano, duração, nota, país e idioma
   async function metaOf(id) {
     const c = cache.meta[id];
-    if (c && 'r' in c) return c;
-    const d = await tmdb(`/movie/${id}`, { append_to_response: 'credits', language: 'en-US' });
+    if (c && 'l' in c) return c;
+    const d = await tmdb(`/movie/${id}`, { append_to_response: 'credits', language: 'pt-BR' });
     if (!d) return null;
     const v = {
+      t: d.title || d.original_title || '',
+      p: d.poster_path || '',
       g: (d.genres || []).map((g) => g.id),
       d: (d.credits?.crew || []).filter((x) => x.job === 'Director').slice(0, 3).map((x) => [x.id, x.name]),
       a: (d.credits?.cast || []).slice(0, 5).map((x) => [x.id, x.name]),
       y: yearOf(d.release_date),
       r: d.runtime || null,
+      v: d.vote_average || 0,
+      c: d.origin_country?.length ? d.origin_country : (d.production_countries || []).map((x) => x.iso_3166_1),
+      l: d.original_language || '',
     };
     cache.meta[id] = v;
     saveCache();
@@ -116,13 +127,13 @@
   // Onde o filme está disponível no Brasil (guardado por 3 dias)
   async function providersOf(id) {
     const c = cache.prov[id];
-    if (c && c.shop && Date.now() - c.t < 3 * DAY) return c;
+    if (c && c.sn && Date.now() - c.t < 3 * DAY) return c;
     const d = await tmdb(`/movie/${id}/watch/providers`);
     const r = d?.results?.[REGION];
-    const ids = r ? [...(r.flatrate || []), ...(r.free || []), ...(r.ads || [])].map((p) => p.provider_id) : [];
+    const streams = r ? [...(r.flatrate || []), ...(r.free || []), ...(r.ads || [])] : [];
     // lojas digitais (alugar ou comprar), sem repetir variações do mesmo nome
     const shop = r ? [...new Set([...(r.rent || []), ...(r.buy || [])].map((p) => p.provider_name))] : [];
-    const v = { t: Date.now(), ids: [...new Set(ids)], shop, link: r?.link || '' };
+    const v = { t: Date.now(), ids: [...new Set(streams.map((p) => p.provider_id))], sn: [...new Set(streams.map((p) => p.provider_name))], shop, link: r?.link || '' };
     cache.prov[id] = v;
     saveCache();
     return v;
@@ -141,20 +152,77 @@
   const isWhere = (plural) => (state.off ? `não ${plural ? 'estão' : 'está'} em nenhum streaming` : `${plural ? 'estão' : 'está'} ${noPrefix()}${pname()}`);
   const ready = () => state.providers.length > 0 || state.off;
 
+  // Texto curto de onde assistir (usado nas listas)
+  async function whereLabel(id) {
+    const p = await providersOf(id);
+    const mine = state.providers.filter((x) => p.ids.includes(x.id));
+    if (mine.length) return `Disponível ${mine.length === 1 ? 'no' : 'em'} ${listNames(mine.map((x) => x.name))}`;
+    if (p.sn.length) return `Em ${listNames(p.sn.slice(0, 2))}${state.providers.length ? ' (que você não marcou)' : ''}`;
+    if (p.shop.length) return `Para alugar ou comprar em ${listNames(p.shop.slice(0, 2))}`;
+    return 'Não está em plataformas digitais no Brasil';
+  }
+
   // ---------- filtro do dia ----------
-  const filterOn = () => !!(state.filter.dur || state.filter.genre);
-  const passes = (meta) => {
-    if (!meta) return !filterOn();
-    if (state.filter.dur && !(meta.r && meta.r <= state.filter.dur)) return false;
-    if (state.filter.genre && !meta.g.includes(Number(state.filter.genre))) return false;
+  // Clima -> gêneros do TMDB. any: pelo menos um; all: todos; none: nenhum
+  const MOODS = {
+    leve: { any: [35, 16, 10751], none: [27, 53, 10752] }, // comédia, animação, família; sem terror, suspense, guerra
+    pensar: { any: [99, 878, 9648, 18], none: [35, 10751, 16, 28] }, // documentário, ficção científica, mistério, drama
+    chorar: { all: [18], none: [35, 27, 28, 53, 16] }, // drama, sem comédia, terror, ação, suspense, animação
+    tensao: { any: [53, 27, 80], none: [35, 10751, 16] }, // suspense, terror, crime
+  };
+  const f = () => state.filter;
+  const filterOn = () => Object.keys(FILTER0).some((k) => f()[k]);
+  const genreOk = (ids = []) => {
+    if (f().genre && !ids.includes(Number(f().genre))) return false;
+    const m = MOODS[f().mood];
+    if (m) {
+      if (m.any && !m.any.some((g) => ids.includes(g))) return false;
+      if (m.all && !m.all.every((g) => ids.includes(g))) return false;
+      if (m.none && m.none.some((g) => ids.includes(g))) return false;
+    }
     return true;
   };
-  const filterParams = () => ({
-    'with_runtime.lte': state.filter.dur || '',
-    'with_runtime.gte': state.filter.dur ? 1 : '',
-    with_genres: state.filter.genre || '',
-  });
-  const withFilter = (t) => (filterOn() ? 'Com esse filtro, ' + t.charAt(0).toLowerCase() + t.slice(1) : t);
+  const decOk = (y) => {
+    if (!f().dec) return true;
+    if (!y) return false;
+    if (f().dec === 'old') return y < 1950;
+    const d = Number(f().dec);
+    return y >= d && y < d + 10;
+  };
+  // Para resultados de busca do TMDB (não têm duração nem país)
+  const passesQuick = (m) => genreOk(m.genre_ids) && (!f().vote || (m.vote_average || 0) >= f().vote)
+    && decOk(yearOf(m.release_date)) && (!f().lang || m.original_language === f().lang);
+  // Para filmes com dados completos
+  const passes = (meta) => {
+    if (!meta) return !filterOn();
+    if (f().dur && !(meta.r && meta.r <= f().dur)) return false;
+    if (!genreOk(meta.g)) return false;
+    if (f().vote && meta.v < f().vote) return false;
+    if (!decOk(meta.y)) return false;
+    if (f().country && !meta.c.includes(f().country)) return false;
+    if (f().lang && meta.l !== f().lang) return false;
+    return true;
+  };
+  const filterParams = () => {
+    const m = MOODS[f().mood];
+    let withG = '';
+    if (f().genre) withG = [f().genre, ...(m?.all || [])].join(',');
+    else if (m) withG = m.all ? m.all.join(',') : m.any.join('|');
+    const dec = f().dec;
+    return {
+      'with_runtime.lte': f().dur || '',
+      'with_runtime.gte': f().dur ? 1 : '',
+      with_genres: withG,
+      without_genres: m?.none?.join(',') || '',
+      'vote_average.gte': f().vote || '',
+      'vote_count.gte': f().vote ? 100 : '',
+      'primary_release_date.gte': dec && dec !== 'old' ? `${dec}-01-01` : '',
+      'primary_release_date.lte': dec === 'old' ? '1949-12-31' : dec ? `${Number(dec) + 9}-12-31` : '',
+      with_origin_country: f().country || '',
+      with_original_language: f().lang || '',
+    };
+  };
+  const withFilter = (t) => (filterOn() ? 'Com esses filtros, ' + t.charAt(0).toLowerCase() + t.slice(1) : t);
 
   // ---------- importação do Letterboxd ----------
   function rowsFrom(text, withRating) {
@@ -168,9 +236,9 @@
 
   async function readExport(files, prev = {}) {
     const texts = {};
-    for (const f of files) {
-      if (/\.zip$/i.test(f.name)) {
-        const zip = await JSZip.loadAsync(f);
+    for (const file of files) {
+      if (/\.zip$/i.test(file.name)) {
+        const zip = await JSZip.loadAsync(file);
         for (const want of ['ratings.csv', 'watched.csv', 'watchlist.csv']) {
           // usa o arquivo da raiz do ZIP (ignora pastas como deleted/ e lists/)
           const entry = zip.file(want) || Object.values(zip.files)
@@ -179,7 +247,7 @@
           if (entry && !texts[want]) texts[want] = await entry.async('string');
         }
       } else {
-        texts[f.name.toLowerCase()] = await f.text();
+        texts[file.name.toLowerCase()] = await file.text();
       }
     }
     if (!texts['ratings.csv'] && !texts['watched.csv'] && !texts['watchlist.csv']) {
@@ -209,16 +277,16 @@
     const d = diaryFilms();
     if (!d.length) return lb;
     const rmap = new Map(lb.ratings.map((r) => [keyOf(r.name, r.year), r]));
-    for (const f of d) {
-      if (f.tmdb && !cache.search[keyOf(f.nome, f.ano)]) cache.search[keyOf(f.nome, f.ano)] = { id: f.tmdb, g: [] };
-      if (!f.nota) continue;
-      const k = keyOf(f.nome, f.ano);
+    for (const x of d) {
+      if (x.tmdb && !cache.search[keyOf(x.nome, x.ano)]) cache.search[keyOf(x.nome, x.ano)] = { id: x.tmdb, g: [] };
+      if (!x.nota) continue;
+      const k = keyOf(x.nome, x.ano);
       const old = rmap.get(k);
-      if (!old || String(f.data) >= String(old.date)) rmap.set(k, { name: f.nome, year: f.ano, rating: f.nota, date: f.data });
+      if (!old || String(x.data) >= String(old.date)) rmap.set(k, { name: x.nome, year: x.ano, rating: x.nota, date: x.data });
     }
     return {
       ratings: [...rmap.values()],
-      watched: [...lb.watched, ...d.map((f) => ({ name: f.nome, year: f.ano, date: f.data }))],
+      watched: [...lb.watched, ...d.map((x) => ({ name: x.nome, year: x.ano, date: x.data }))],
       watchlist: lb.watchlist,
     };
   }
@@ -240,7 +308,7 @@
     const seen = ps.flatMap((p) => [...p.data.watched, ...p.data.ratings]);
     seenKeys = new Set(seen.map((r) => keyOf(r.name, r.year)));
     listKeys = new Set(ps.flatMap((p) => p.data.watchlist).map((r) => keyOf(r.name, r.year)));
-    seenIds = new Set(diaryFilms().map((f) => f.tmdb).filter(Boolean));
+    seenIds = new Set(diaryFilms().map((x) => x.tmdb).filter(Boolean));
     for (const r of seen) {
       const c = cache.search[keyOf(r.name, r.year)];
       if (c) seenIds.add(c.id);
@@ -257,6 +325,85 @@
   };
   const isSeen = (m) => seenIds.has(m.id) || matches(seenKeys, m);
   const isHidden = (id) => !!state.hidden[id];
+  // O filme já aparece em outro cartão? (para não repetir)
+  const CARDS = ['c-daily', 'c-watchlist', 'c-trending', 'c-foryou'];
+  const shownElsewhere = (cardId, id) => CARDS.some((c) => c !== cardId && $(`#${c} .film`)?.dataset.id === String(id));
+
+  // ---------- seu gosto (perfil) ----------
+  // Cada nota soma (nota - 3): 5★ = +2, 4★ = +1, 3★ = 0, 2★ = -1, ½★ = -2,5
+  function buildProfile(rated) {
+    const p = { g: {}, d: {}, a: {}, dec: {}, src: { d: {}, a: {} }, st: { g: {}, d: {}, a: {}, dec: {} } };
+    const add = (type, k, w, r, name) => {
+      p[type][k] = (p[type][k] || 0) + w;
+      const s = (p.st[type][k] ||= { sum: 0, n: 0, name, films: [] });
+      s.sum += r.rating; s.n += 1; s.films.push(r);
+    };
+    for (const { r, meta } of rated) {
+      const w = r.rating - 3;
+      for (const g of meta.g) add('g', g, w, r);
+      if (meta.y) add('dec', Math.floor(meta.y / 10) * 10, w, r);
+      for (const [id, name] of meta.d) { add('d', id, w, r, name); (p.src.d[id] ||= { name, films: [] }).films.push(r); }
+      for (const [id, name] of meta.a) { add('a', id, w, r, name); (p.src.a[id] ||= { name, films: [] }).films.push(r); }
+    }
+    const maxAbs = (o) => Math.max(1, ...Object.values(o).map(Math.abs));
+    p.maxG = maxAbs(p.g);
+    p.maxDec = maxAbs(p.dec);
+    return p;
+  }
+
+  const tasteCache = {};
+  // Lê os filmes que você avaliou (os de nota mais alta e mais baixa) e monta o perfil
+  function getTaste(progress = () => {}, opts = {}) {
+    const ps = opts.onlyMe ? people().slice(0, 1) : people();
+    const sig = JSON.stringify([!!opts.big, ps.map((p) => p.who), state.lb?.at, ps.length > 1 && state.partner?.lb?.at, diaryActive() && state.diary.atualizado]);
+    if (tasteCache[sig]) return tasteCache[sig];
+    const job = (async () => {
+      const per = opts.big ? { liked: 80, disliked: 40 } : ps.length === 1 ? { liked: 40, disliked: 25 } : { liked: 25, disliked: 15 };
+      const recent = (a, b) => String(b.date).localeCompare(String(a.date));
+      const toRead = [];
+      const all = [];
+      for (const p of ps) {
+        const rs = p.data.ratings.map((r) => ({ ...r, who: p.who, pname: p.name }));
+        all.push(...rs);
+        toRead.push(...rs.filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating || recent(a, b)).slice(0, per.liked));
+        toRead.push(...rs.filter((r) => r.rating <= 2.5).sort((a, b) => a.rating - b.rating || recent(a, b)).slice(0, per.disliked));
+      }
+      if (!toRead.length) return null;
+      let done = 0;
+      const rated = (await pool(toRead, 6, async (r) => {
+        const m = await resolve(r);
+        const meta = m && await metaOf(m.id);
+        progress(`Entendendo ${ps.length > 1 ? 'o gosto de vocês' : 'seu gosto'}: ${++done} de ${toRead.length}…`);
+        return meta ? { r, m, meta } : null;
+      })).filter(Boolean);
+      return { p: buildProfile(rated), rated, mean: all.reduce((s, r) => s + r.rating, 0) / all.length, n: all.length };
+    })();
+    tasteCache[sig] = job;
+    job.catch(() => { delete tasteCache[sig]; });
+    return job;
+  }
+
+  const clip = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  // Quanto combina com o perfil, a partir de gêneros, década, diretores e atores
+  function affinity(p, genres, meta) {
+    const gs = meta?.g || genres || [];
+    const parts = {
+      g: gs.length ? gs.reduce((s, g) => s + (p.g[g] || 0), 0) / gs.length / p.maxG : 0,
+      dec: meta?.y ? (p.dec[Math.floor(meta.y / 10) * 10] || 0) / p.maxDec : 0,
+      d: meta ? clip(meta.d.reduce((s, [id]) => s + (p.d[id] || 0), 0) / 2, -2, 2) : 0,
+      a: meta ? clip(meta.a.reduce((s, [id]) => s + (p.a[id] || 0), 0) / 4, -1.5, 1.5) : 0,
+    };
+    return { parts, total: 1.2 * parts.g + 0.6 * parts.dec + 0.9 * parts.d + 0.6 * parts.a };
+  }
+
+  // Nota prevista (estimativa): sua média + quanto o filme combina com você + um pouco da nota do público
+  let curTaste = null;
+  function predict(meta, recScore = 0) {
+    if (!curTaste || curTaste.n < 5 || !meta) return null;
+    const aff = affinity(curTaste.p, meta.g, meta).total;
+    const x = curTaste.mean + 0.4 * aff + 0.15 * Math.min(recScore, 2) + ((meta.v || 6.5) - 6.5) * 0.2;
+    return roundHalf(clip(x, 0.5, 5));
+  }
 
   // ---------- as três recomendações ----------
   const rec = {
@@ -266,7 +413,7 @@
   };
   const dataSig = () => JSON.stringify([state.off ? 'off' : provIds(), duoOn(), state.lb?.at, state.partner?.lb?.at, diaryActive() && state.diary.atualizado]);
 
-  // Watchlist: descobre quais filmes estão nos seus streamings (o filtro do dia é aplicado na hora de mostrar)
+  // Watchlist: descobre quais filmes servem (o filtro do dia é aplicado na hora de mostrar)
   let wlPromise = null;
   function buildWatchlist(progress = () => {}) {
     const sig = dataSig();
@@ -285,9 +432,7 @@
       let done = 0;
       await pool(wl, 6, async (item) => {
         const m = await resolve(item);
-        if (m && !seenIds.has(m.id)) {
-          if (await fits(m.id)) found.push({ id: m.id, owners: item.owners, meta: await metaOf(m.id) });
-        }
+        if (m && !seenIds.has(m.id) && await fits(m.id)) found.push({ id: m.id, owners: item.owners, meta: await metaOf(m.id) });
         progress(`Olhando ${duoOn() ? 'as watchlists' : 'sua watchlist'}: ${++done} de ${wl.length}…`);
       });
       rec.watchlist = { all: found, list: [], i: -1, total: wl.length, sig, at: Date.now() };
@@ -309,7 +454,7 @@
 
   async function buildTrending() {
     let all = (await discover({ sort_by: 'popularity.desc' }, state.off ? [1, 2, 3, 4, 5] : [1, 2, 3])).map((m, k) => ({ ...m, rank: k + 1 }));
-    all = all.filter((m) => !isSeen(m));
+    all = all.filter((m) => !isSeen(m) && passesQuick(m));
     if (state.off) {
       const ok = await pool(all, 8, (m) => fits(m.id));
       all = all.filter((m, k) => ok[k]);
@@ -317,68 +462,18 @@
     rec.trending = { list: all, i: -1 };
   }
 
-  // Perfil de gosto: cada nota soma (nota - 3). 5★ = +2, 4★ = +1, 3★ = 0, 2★ = -1, ½★ = -2,5
-  function buildProfile(rated) {
-    const p = { g: {}, d: {}, a: {}, dec: {}, src: { d: {}, a: {} } };
-    const add = (obj, k, w) => { obj[k] = (obj[k] || 0) + w; };
-    for (const { r, meta } of rated) {
-      const w = r.rating - 3;
-      if (!w) continue;
-      for (const g of meta.g) add(p.g, g, w);
-      if (meta.y) add(p.dec, Math.floor(meta.y / 10) * 10, w);
-      for (const [id, name] of meta.d) { add(p.d, id, w); (p.src.d[id] ||= { name, films: [] }).films.push(r); }
-      for (const [id, name] of meta.a) { add(p.a, id, w); (p.src.a[id] ||= { name, films: [] }).films.push(r); }
-    }
-    const maxAbs = (o) => Math.max(1, ...Object.values(o).map(Math.abs));
-    p.maxG = maxAbs(p.g);
-    p.maxDec = maxAbs(p.dec);
-    return p;
-  }
-
-  const clip = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
-  // Quanto combina com o perfil, a partir de gêneros, década, diretores e atores
-  function affinity(p, genres, meta) {
-    const gs = meta?.g || genres || [];
-    const parts = {
-      g: gs.length ? gs.reduce((s, g) => s + (p.g[g] || 0), 0) / gs.length / p.maxG : 0,
-      dec: meta?.y ? (p.dec[Math.floor(meta.y / 10) * 10] || 0) / p.maxDec : 0,
-      d: meta ? clip(meta.d.reduce((s, [id]) => s + (p.d[id] || 0), 0) / 2, -2, 2) : 0,
-      a: meta ? clip(meta.a.reduce((s, [id]) => s + (p.a[id] || 0), 0) / 4, -1.5, 1.5) : 0,
-    };
-    return { parts, total: 1.2 * parts.g + 0.6 * parts.dec + 0.9 * parts.d + 0.6 * parts.a };
-  }
-
-  async function buildForYou(progress) {
-    const ps = people();
-    const per = ps.length === 1 ? { liked: 40, disliked: 25 } : { liked: 25, disliked: 15 };
-    const recent = (a, b) => String(b.date).localeCompare(String(a.date));
-    const toRead = [];
-    for (const p of ps) {
-      const rs = p.data.ratings.map((r) => ({ ...r, who: p.who, pname: p.name }));
-      toRead.push(...rs.filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating || recent(a, b)).slice(0, per.liked));
-      toRead.push(...rs.filter((r) => r.rating <= 2.5).sort((a, b) => a.rating - b.rating || recent(a, b)).slice(0, per.disliked));
-    }
-    if (!toRead.length) { rec.foryou = { list: [], ranked: [], i: -1, scanned: 0, none: true }; return; }
-
-    // 1) Entender o gosto
-    let done = 0;
-    const rated = (await pool(toRead, 6, async (r) => {
-      const m = await resolve(r);
-      const meta = m && await metaOf(m.id);
-      progress(`Entendendo ${ps.length > 1 ? 'o gosto de vocês' : 'seu gosto'}: ${++done} de ${toRead.length}…`);
-      return meta ? { r, m, meta } : null;
-    })).filter(Boolean);
+  async function buildForYou(progress, taste) {
+    if (!taste) { rec.foryou = { list: [], ranked: [], i: -1, scanned: 0, none: true }; return; }
     buildSeen();
-    const p = buildProfile(rated);
-
-    // 2) Juntar candidatos
+    const { p, rated } = taste;
     const cands = new Map();
     const add = (m) => {
       if (!cands.has(m.id)) cands.set(m.id, { m, rec: 0, because: [], avail: false });
       return cands.get(m.id);
     };
+    // 1) filmes recomendados a partir dos que você avaliou com 4★ ou mais
     const seeds = rated.filter((x) => x.r.rating >= 4).slice(0, 30);
-    done = 0;
+    let done = 0;
     await pool(seeds, 5, async ({ r, m }) => {
       const d = await tmdb(`/movie/${m.id}/recommendations`, { language: 'en-US', page: 1 });
       (d?.results || []).forEach((x, rank) => {
@@ -388,19 +483,18 @@
       });
       progress(`Buscando filmes parecidos: ${++done} de ${seeds.length}…`);
     });
-    // bem avaliados nos seus streamings, nos gêneros favoritos (ou no gênero do filtro)
-    const topGenres = state.filter.genre
-      ? [state.filter.genre]
-      : Object.entries(p.g).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([g]) => g);
-    if (topGenres.length) {
-      const found = await discover({ with_genres: topGenres.join('|'), sort_by: 'vote_average.desc', 'vote_count.gte': 300 }, [1, 2, 3]);
-      for (const x of found) add(x).avail = !state.off; // no modo normal, a busca já veio dos seus streamings
+    // 2) bem avaliados nos seus streamings, nos gêneros favoritos (ou nos do filtro)
+    const extra = { sort_by: 'vote_average.desc', 'vote_count.gte': 300 };
+    if (!f().genre && !f().mood) {
+      const top = Object.entries(p.g).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([g]) => g);
+      if (top.length) extra.with_genres = top.join('|');
     }
+    const found = await discover(extra, [1, 2, 3]);
+    for (const x of found) add(x).avail = !state.off; // no modo normal, a busca já veio dos seus streamings
 
-    // 3) Ordenar: primeiro uma nota rápida, depois a completa (com diretores, atores e duração) para os melhores
+    // 3) ordenar: primeiro uma nota rápida, depois a completa (com diretores, atores e duração) para os melhores
     const quality = (m) => ((m.vote_average || 6) - 6.5) * 0.3;
-    let list = [...cands.values()].filter((c) => !isSeen(c.m) && !matches(listKeys, c.m));
-    if (state.filter.genre) list = list.filter((c) => (c.m.genre_ids || []).includes(Number(state.filter.genre)));
+    let list = [...cands.values()].filter((c) => !isSeen(c.m) && !matches(listKeys, c.m) && passesQuick(c.m));
     for (const c of list) c.score = c.rec + affinity(p, c.m.genre_ids, null).total + quality(c.m);
     list.sort((a, b) => b.score - a.score);
     list = list.slice(0, 70);
@@ -416,20 +510,25 @@
     rec.foryou = { ranked: list, list: [], i: -1, scanned: 0, profile: p };
   }
 
-  // Próximo candidato que esteja nos seus streamings e não tenha sido escondido
+  // Confere a disponibilidade dos próximos candidatos até ter pelo menos n prontos
+  async function fillForYou(n) {
+    const fy = rec.foryou;
+    while (fy.list.length < n && fy.scanned < (fy.ranked?.length || 0)) {
+      const batch = fy.ranked.slice(fy.scanned, fy.scanned + 8);
+      fy.scanned += batch.length;
+      const ok = await pool(batch, 8, async (c) => c.avail || fits(c.m.id));
+      batch.forEach((c, k) => { if (ok[k]) fy.list.push(c); });
+    }
+  }
+
+  // Próximo candidato que esteja disponível, não tenha sido escondido e não esteja em outro cartão
   async function nextForYou() {
-    const f = rec.foryou;
+    const fy = rec.foryou;
     for (;;) {
-      while (f.i + 1 >= f.list.length && f.scanned < f.ranked.length) {
-        const batch = f.ranked.slice(f.scanned, f.scanned + 8);
-        f.scanned += batch.length;
-        const ok = await pool(batch, 8, async (c) => c.avail || fits(c.m.id));
-        batch.forEach((c, k) => { if (ok[k]) f.list.push(c); });
-      }
-      if (f.i + 1 >= f.list.length) return null;
-      const c = f.list[++f.i];
-      const elsewhere = ['c-watchlist', 'c-trending'].map((id) => $(`#${id} .film`).dataset.id);
-      if (!isHidden(c.m.id) && !elsewhere.includes(String(c.m.id))) return c;
+      if (fy.i + 1 >= fy.list.length) await fillForYou(fy.list.length + 1);
+      if (fy.i + 1 >= fy.list.length) return null;
+      const c = fy.list[++fy.i];
+      if (!isHidden(c.m.id) && !shownElsewhere('c-foryou', c.m.id)) return c;
     }
   }
 
@@ -477,77 +576,101 @@
     return yt.sort((a, b) => rank(a) - rank(b))[0]?.key || '';
   }
 
-  async function renderFilm(cardId, id, why) {
+  async function renderFilm(cardId, id, why, opts = {}) {
     const box = $(`#${cardId} .film`);
-    const [d, w, on] = await Promise.all([
+    const [d, w, on, meta] = await Promise.all([
       tmdb(`/movie/${id}`, { language: 'pt-BR', append_to_response: 'videos', include_video_language: 'pt,en,null' }),
       providersOf(id),
       availOn(id),
+      metaOf(id),
     ]);
     if (!d) { box.innerHTML = '<p class="empty">Não consegui carregar esse filme. Toque em ver outro.</p>'; return; }
     const y = yearOf(d.release_date);
-    const meta = [d.runtime ? `${Math.floor(d.runtime / 60)}h${String(d.runtime % 60).padStart(2, '0')}` : '', (d.genres || []).slice(0, 2).map((g) => g.name).join(', ')].filter(Boolean).join(' · ');
+    const info = [d.runtime ? `${Math.floor(d.runtime / 60)}h${String(d.runtime % 60).padStart(2, '0')}` : '', (d.genres || []).slice(0, 2).map((g) => g.name).join(', ')].filter(Boolean).join(' · ');
     const trailer = pickTrailer(d.videos);
+    const pred = predict(meta, opts.rec || 0);
+    let whereHtml;
+    let whereText;
+    if (state.off) {
+      whereText = w.shop.length ? `Para alugar ou comprar em ${listNames(w.shop.slice(0, 4))}` : 'Só em mídia física (DVD ou Blu-ray)';
+      whereHtml = w.shop.length
+        ? `<p class="where"><span>Fora dos streamings. Para alugar ou comprar em: <b>${esc(listNames(w.shop.slice(0, 4)))}</b>.</span></p>`
+        : '<p class="where"><span>Não está em streaming nem em loja digital no Brasil. Vale procurar em mídia física (DVD ou Blu-ray).</span></p>';
+    } else if (on.length) {
+      whereText = `Está ${on.length === 1 ? 'no' : 'em'} ${listNames(on.map((p) => p.name))}`;
+      whereHtml = `<p class="where">${on.map((p) => (p.logo ? `<img alt="" src="${IMG}w92${esc(p.logo)}">` : '')).join('')}<span>Disponível ${on.length === 1 ? 'no' : 'em'} <b>${esc(listNames(on.map((p) => p.name)))}</b></span></p>`;
+    } else {
+      whereText = await whereLabel(id);
+      whereHtml = `<p class="where"><span>${esc(whereText)}.</span></p>`;
+    }
     box.dataset.id = id;
     box.dataset.title = d.title;
     box.dataset.year = y || '';
+    box.dataset.where = whereText;
     box.innerHTML = `
       ${d.poster_path ? `<img class="poster" alt="Pôster de ${esc(d.title)}" src="${IMG}w500${esc(d.poster_path)}">` : '<div class="poster none">Sem pôster</div>'}
       <div>
         <h3>${esc(d.title)}${y ? ` <span class="year">(${y})</span>` : ''}</h3>
         ${d.original_title && d.original_title !== d.title ? `<p class="orig">${esc(d.original_title)}</p>` : ''}
       </div>
-      ${meta ? `<p class="meta">${esc(meta)}</p>` : ''}
+      ${info ? `<p class="meta">${esc(info)}</p>` : ''}
       <p class="why">${esc(why)}</p>
-      ${state.off ? (w.shop.length
-        ? `<p class="where"><span>Fora dos streamings. Para alugar ou comprar em: <b>${esc(listNames(w.shop.slice(0, 4)))}</b>.</span></p>`
-        : '<p class="where"><span>Não está em streaming nem em loja digital no Brasil. Vale procurar em mídia física (DVD ou Blu-ray).</span></p>')
-      : `<p class="where">${on.map((p) => (p.logo ? `<img alt="" src="${IMG}w92${esc(p.logo)}">` : '')).join('')}<span>Disponível ${on.length === 1 ? 'no' : 'em'} <b>${esc(listNames(on.map((p) => p.name)))}</b></span></p>`}
+      ${pred ? `<p class="pred">${duoOn() ? 'Vocês provavelmente dariam' : 'Você provavelmente daria'} <b>${stars(pred)}</b></p>` : ''}
+      ${whereHtml}
       ${trailer ? `<button type="button" class="trailer-btn" data-yt="${esc(trailer)}">▶ Ver trailer</button>` : ''}
       ${d.overview ? `<p class="plot">${esc(d.overview)}</p>` : ''}
       <div class="links">
-        ${/^https:\/\//.test(w.link) && (!state.off || w.shop.length) ? `<a href="${esc(w.link)}" target="_blank" rel="noopener">Onde assistir</a>` : ''}
+        ${/^https:\/\//.test(w.link) && (on.length || w.shop.length || w.sn.length) ? `<a href="${esc(w.link)}" target="_blank" rel="noopener">Onde assistir</a>` : ''}
         <a href="https://letterboxd.com/tmdb/${encodeURIComponent(id)}/" target="_blank" rel="noopener">Ver no Letterboxd</a>
+        <button type="button" class="share">Compartilhar</button>
       </div>`;
   }
 
   const wait = (cardId, text) => { const b = $(`#${cardId} .film`); delete b.dataset.id; b.innerHTML = `<p class="wait">${esc(text)}</p>`; };
   const empty = (cardId, text) => { const b = $(`#${cardId} .film`); delete b.dataset.id; b.innerHTML = `<p class="empty">${esc(text)}</p>`; };
+  const wlName = () => (duoOn() ? 'das watchlists de vocês' : 'da sua watchlist');
 
-  async function showWatchlist() {
+  async function showWatchlist(chosen) {
     const w = rec.watchlist;
-    const ok = w.all.filter((x) => !isHidden(x.id) && passes(x.meta));
-    if (!ok.length) {
-      if (!w.total) return empty('c-watchlist', duoOn() ? 'As watchlists de vocês estão vazias no .zip.' : 'Sua watchlist está vazia no arquivo do Letterboxd.');
-      return empty('c-watchlist', withFilter(state.off
-        ? `Todos os filmes ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} estão em algum streaming agora.`
-        : `Nenhum filme ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} está ${noPrefix()}${pname()} agora.`));
+    const ok = w.all.filter((x) => !isHidden(x.id) && passes(x.meta) && !shownElsewhere('c-watchlist', x.id));
+    let it;
+    if (chosen) it = w.all.find((x) => x.id === chosen);
+    if (!it) {
+      if (!ok.length) {
+        if (!w.total) return empty('c-watchlist', duoOn() ? 'As watchlists de vocês estão vazias no .zip.' : 'Sua watchlist está vazia no arquivo do Letterboxd.');
+        return empty('c-watchlist', withFilter(state.off
+          ? `Todos os filmes ${wlName()} estão em algum streaming agora.`
+          : `Nenhum filme ${wlName()} está ${noPrefix()}${pname()} agora.`));
+      }
+      // sorteia sem repetir até passar por todos
+      if (!w.list.length || w.i + 1 >= w.list.length || w.list.some((x) => !ok.includes(x))) {
+        const last = w.list[w.i];
+        w.list = shuffle([...ok]);
+        if (w.list.length > 1 && w.list[0] === last) w.list.push(w.list.shift());
+        w.i = -1;
+      }
+      it = w.list[++w.i];
     }
-    // sorteia sem repetir até passar por todos
-    if (!w.list.length || w.i + 1 >= w.list.length || w.list.some((x) => !ok.includes(x))) {
-      const last = w.list[w.i];
-      w.list = shuffle([...ok]);
-      if (w.list.length > 1 && w.list[0] === last) w.list.push(w.list.shift());
-      w.i = -1;
-    }
-    const it = w.list[++w.i];
-    const n = ok.length;
+    const n = Math.max(ok.length, 1);
     let why = n === 1
-      ? `É o único filme ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} que ${isWhere(false)}.`
-      : `Sorteado entre ${n} filmes ${duoOn() ? 'das watchlists de vocês' : 'da sua watchlist'} que ${isWhere(true)}.`;
+      ? `É o único filme ${wlName()} que ${isWhere(false)}${filterOn() ? ' com esses filtros' : ''}.`
+      : `Sorteado entre ${n} filmes ${wlName()} que ${isWhere(true)}${filterOn() ? ' com esses filtros' : ''}.`;
+    if (chosen) why = `Escolhido por você entre os filmes ${wlName()}.`;
     if (duoOn()) why += it.owners.length > 1 ? ' Está na lista dos dois!' : it.owners[0] === 'eu' ? ' Está na sua lista.' : ` Está na lista de ${partnerName()}.`;
     await renderFilm('c-watchlist', it.id, why);
   }
 
-  async function showTrending() {
+  async function showTrending(chosen) {
     const t = rec.trending;
-    const elsewhere = ['c-watchlist', 'c-foryou'].map((id) => $(`#${id} .film`).dataset.id);
-    const ok = t.list.filter((m) => !isHidden(m.id) && !elsewhere.includes(String(m.id)));
-    if (!ok.length) return empty('c-trending', withFilter(`Não achei filme em alta ${inWhere()} que ${duoOn() ? 'vocês ainda não viram' : 'você ainda não viu'}.`));
-    const cur = t.list[t.i];
-    let k = cur ? ok.indexOf(cur) + 1 : 0;
-    if (k >= ok.length) k = 0;
-    const m = ok[k];
+    const ok = t.list.filter((m) => !isHidden(m.id) && !shownElsewhere('c-trending', m.id));
+    let m = chosen ? t.list.find((x) => x.id === chosen) : null;
+    if (!m) {
+      if (!ok.length) return empty('c-trending', withFilter(`Não achei filme em alta ${inWhere()} que ${duoOn() ? 'vocês ainda não viram' : 'você ainda não viu'}.`));
+      const cur = t.list[t.i];
+      let k = cur ? ok.indexOf(cur) + 1 : 0;
+      if (k >= ok.length || k < 0) k = 0;
+      m = ok[k];
+    }
     t.i = t.list.indexOf(m);
     const where = state.providers.length === 1 ? `do ${pname()}` : 'entre os seus streamings';
     await renderFilm('c-trending', m.id, state.off
@@ -555,22 +678,248 @@
       : `É o ${m.rank}º filme mais popular ${where} agora.`);
   }
 
-  async function showForYou() {
-    const f = rec.foryou;
-    if (f.none) return empty('c-foryou', 'Para essa sugestão eu preciso das notas. Envie a exportação completa do Letterboxd.');
-    wait('c-foryou', `Procurando ${inWhere()}…`);
-    let c = await nextForYou();
-    if (!c) {
-      const elsewhere = ['c-watchlist', 'c-trending'].map((id) => $(`#${id} .film`).dataset.id);
-      const ok = f.list.filter((x) => !isHidden(x.m.id) && !elsewhere.includes(String(x.m.id)));
-      if (!ok.length) return empty('c-foryou', withFilter(`Não achei nada ${inWhere()} que combine de verdade com ${duoOn() ? 'o gosto de vocês' : 'o seu gosto'}.`));
-      c = ok[0]; f.i = f.list.indexOf(c); // acabou a lista: volta ao começo
+  async function showForYou(chosen) {
+    const fy = rec.foryou;
+    if (fy.none) return empty('c-foryou', 'Para essa sugestão eu preciso das notas. Envie a exportação completa do Letterboxd.');
+    let c = chosen ? fy.list.find((x) => x.m.id === chosen) : null;
+    if (c) fy.i = fy.list.indexOf(c);
+    else {
+      wait('c-foryou', `Procurando ${inWhere()}…`);
+      c = await nextForYou();
+      if (!c) {
+        const ok = fy.list.filter((x) => !isHidden(x.m.id) && !shownElsewhere('c-foryou', x.m.id));
+        if (!ok.length) return empty('c-foryou', withFilter(`Não achei nada ${inWhere()} que combine de verdade com ${duoOn() ? 'o gosto de vocês' : 'o seu gosto'}.`));
+        c = ok[0]; fy.i = fy.list.indexOf(c); // acabou a lista: volta ao começo
+      }
     }
-    await renderFilm('c-foryou', c.m.id, await whyForYou(c));
+    await renderFilm('c-foryou', c.m.id, await whyForYou(c), { rec: c.rec });
   }
 
   const shows = { watchlist: showWatchlist, trending: showTrending, foryou: showForYou };
   const cardOf = { watchlist: 'c-watchlist', trending: 'c-trending', foryou: 'c-foryou' };
+
+  // ---------- lista de mais opções ----------
+  async function optionsFor(k) {
+    const cardId = cardOf[k];
+    const cur = $(`#${cardId} .film`).dataset.id;
+    const okId = (id) => !isHidden(id) && String(id) !== cur && !shownElsewhere(cardId, id);
+    let items = [];
+    if (k === 'watchlist') items = rec.watchlist.all.filter((x) => okId(x.id) && passes(x.meta)).map((x) => ({ id: x.id, rec: 0 }));
+    if (k === 'trending') items = rec.trending.list.filter((m) => okId(m.id)).map((m) => ({ id: m.id, rec: 0 }));
+    if (k === 'foryou') { await fillForYou(14); items = rec.foryou.list.filter((c) => okId(c.m.id)).map((c) => ({ id: c.m.id, rec: c.rec })); }
+    const first = k === 'watchlist' ? items : items.slice(0, 10);
+    const out = await pool(first, 6, async (x) => ({ ...x, meta: await metaOf(x.id) }));
+    for (const x of out) x.pred = predict(x.meta, x.rec);
+    if (k === 'watchlist') out.sort((a, b) => (b.pred || 0) - (a.pred || 0)); // watchlist: as que mais combinam primeiro
+    return out.filter((x) => x.meta).slice(0, 10);
+  }
+
+  async function toggleOptions(k, btn) {
+    const box = $(`#${cardOf[k]} .more`);
+    if (!box.hidden) { closeOptions(k); return; }
+    box.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    btn.textContent = 'Fechar opções';
+    box.innerHTML = '<p class="wait">Carregando opções…</p>';
+    try {
+      const list = await optionsFor(k);
+      box.innerHTML = list.length
+        ? list.map((x) => `<button type="button" class="opt" data-k="${k}" data-id="${x.id}">
+            ${x.meta.p ? `<img alt="" src="${IMG}w185${esc(x.meta.p)}">` : '<span class="noimg"></span>'}
+            <span>${esc(x.meta.t)}</span><small>${x.meta.y || ''}${x.pred ? ' · ' + stars(x.pred) : ''}</small>
+          </button>`).join('')
+        : '<p class="empty">Não há outras opções agora.</p>';
+    } catch (e) { box.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
+  }
+  function closeOptions(k) {
+    const card = $(`#${cardOf[k]}`);
+    card.querySelector('.more').hidden = true;
+    const b = card.querySelector('.opts');
+    b.setAttribute('aria-expanded', 'false');
+    b.textContent = 'Ver mais opções';
+  }
+
+  // ---------- compartilhar ----------
+  async function share(box) {
+    const { title, year, where, id } = box.dataset;
+    if (!id) return;
+    const url = `https://letterboxd.com/tmdb/${id}/`;
+    const text = `Bora assistir ${title}${year ? ` (${year})` : ''}? ${where}.`;
+    const mobile = matchMedia('(pointer: coarse)').matches;
+    if (mobile && navigator.share) {
+      try { await navigator.share({ title, text, url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    window.open(`https://wa.me/?text=${encodeURIComponent(text + ' ' + url)}`, '_blank', 'noopener');
+  }
+
+  // ---------- filme do dia ----------
+  async function pickDaily() {
+    const today = todayStr();
+    const saved = LS.get('daily', null);
+    if (saved && saved.date === today && !seenIds.has(saved.id) && !isHidden(saved.id)) return renderDaily(saved);
+    await fillForYou(8);
+    const cands = rec.foryou.list.filter((c) => !isHidden(c.m.id) && !shownElsewhere('c-daily', c.m.id)).slice(0, 5);
+    if (!cands.length) return;
+    const c = cands[hash(today) % cands.length];
+    const d = { date: today, id: c.m.id, why: await whyForYou(c), rec: c.rec };
+    LS.set('daily', d);
+    await renderDaily(d);
+  }
+  async function renderDaily(d) {
+    $('#c-daily').hidden = false;
+    try { await renderFilm('c-daily', d.id, d.why, { rec: d.rec }); } catch { $('#c-daily').hidden = true; }
+  }
+
+  // ---------- mais descobertas ----------
+  const miniRow = (id, m, line) => `<div class="mini">${m.p ? `<img alt="" src="${IMG}w154${esc(m.p)}">` : '<div class="noimg"></div>'}<div>
+      <b>${esc(m.t)}</b>${m.y ? ` <span class="muted">(${m.y})</span>` : ''}
+      <p>${esc(line)}</p>
+      <a href="https://letterboxd.com/tmdb/${encodeURIComponent(id)}/" target="_blank" rel="noopener">Ver no Letterboxd</a>
+    </div></div>`;
+  const bWait = (id, t) => { $(`#${id} .bbody`).innerHTML = `<p class="wait">${esc(t)}</p>`; };
+  const bEmpty = (id, t) => { $(`#${id} .bbody`).innerHTML = `<p class="empty">${esc(t)}</p>`; };
+  let discToken = 0;
+
+  function runDiscoveries() {
+    const tk = ++discToken;
+    $('#disc').hidden = false;
+    showDouble(true, tk).catch((e) => bEmpty('b-double', e.message));
+    loadFilmo(tk).catch((e) => bEmpty('b-filmo', e.message));
+    loadCinema(tk).catch((e) => bEmpty('b-cinema', e.message));
+  }
+
+  // Sessão dupla: um filme que combina com você + um que "conversa" com ele
+  const dbl = { i: -1, recs: new Map() };
+  async function showDouble(reset, tk = discToken, again = false) {
+    if (reset) dbl.i = -1;
+    bWait('b-double', 'Montando uma sessão dupla…');
+    if (rec.foryou.none) return bEmpty('b-double', 'Preciso das suas notas para montar uma dupla.');
+    await fillForYou(16);
+    const list = rec.foryou.list.filter((c) => !isHidden(c.m.id) && !shownElsewhere('', c.m.id));
+    for (let k = dbl.i + 1; k < Math.min(list.length, 16); k++) {
+      const A = list[k];
+      let rs = dbl.recs.get(A.m.id);
+      if (!rs) { rs = (await tmdb(`/movie/${A.m.id}/recommendations`, { language: 'en-US' }))?.results || []; dbl.recs.set(A.m.id, rs); }
+      for (const B of rs.slice(0, 12)) {
+        if (B.id === A.m.id || isSeen(B) || isHidden(B.id) || matches(listKeys, B) || !passesQuick(B) || shownElsewhere('', B.id)) continue;
+        if (!(await fits(B.id))) continue;
+        if (tk !== discToken) return;
+        dbl.i = k;
+        return renderDouble(A.m.id, B.id);
+      }
+    }
+    if (dbl.i > -1 && !again) { dbl.i = -1; return showDouble(false, tk, true); } // volta ao começo
+    bEmpty('b-double', withFilter(`Não achei uma boa dupla ${inWhere()} agora.`));
+  }
+  async function renderDouble(a, b) {
+    const [ma, mb, wa, wb] = await Promise.all([metaOf(a), metaOf(b), whereLabel(a), whereLabel(b)]);
+    const dir = ma.d.find(([id]) => mb.d.some(([j]) => j === id));
+    const act = ma.a.find(([id]) => mb.a.some(([j]) => j === id));
+    const why = dir ? `Os dois são de ${dir[1]}.` : act ? `Os dois têm ${act[1]} no elenco.` : 'Quem gosta de um costuma gostar do outro.';
+    $('#b-double .bbody').innerHTML = `<p class="why">${esc(why)}</p>${miniRow(a, ma, '1º · ' + wa)}${miniRow(b, mb, '2º · ' + wb)}`;
+  }
+
+  // Complete a filmografia dos seus 3 diretores favoritos
+  async function loadFilmo(tk) {
+    bWait('b-filmo', 'Procurando os filmes dos seus diretores favoritos…');
+    const taste = await getTaste(() => {}, { onlyMe: true }).catch(() => null);
+    if (!taste) return bEmpty('b-filmo', 'Preciso das suas notas para saber seus diretores favoritos.');
+    const p = taste.p;
+    const dirs = Object.entries(p.d).filter(([id, w]) => w > 0 && p.st.d[id]).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    if (!dirs.length) return bEmpty('b-filmo', 'Ainda não sei quais diretores você mais curte.');
+    const today = todayStr();
+    const blocks = await pool(dirs, 3, async ([id]) => {
+      const st = p.st.d[id];
+      const cr = await tmdb(`/person/${id}/movie_credits`, { language: 'en-US' }); // em inglês, para comparar com os nomes do Letterboxd
+      const films = [...new Map((cr?.crew || []).filter((x) => x.job === 'Director' && x.release_date && x.release_date <= today).map((x) => [x.id, x])).values()]
+        .filter((x) => !isSeen(x) && !isHidden(x.id))
+        .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0)).slice(0, 5);
+      const rows = await pool(films, 5, async (x) => {
+        const m = await metaOf(x.id);
+        return m ? miniRow(x.id, m, await whereLabel(x.id)) : '';
+      });
+      return `<div class="dir"><h4>${esc(st.name)}</h4><p class="note">Sua média: ${stars(roundHalf(st.sum / st.n))} em ${st.n} ${st.n === 1 ? 'filme' : 'filmes'}</p>
+        ${rows.join('') || '<p class="note">Você já viu todos os filmes dirigidos por essa pessoa!</p>'}</div>`;
+    });
+    if (tk === discToken) $('#b-filmo .bbody').innerHTML = blocks.join('');
+  }
+
+  // Estreias no cinema com diretores ou atores que você curte
+  async function loadCinema(tk) {
+    bWait('b-cinema', 'Procurando estreias…');
+    const taste = await getTaste(() => {}, { onlyMe: true }).catch(() => null);
+    if (!taste) return bEmpty('b-cinema', 'Preciso das suas notas para saber seus diretores e atores favoritos.');
+    const p = taste.p;
+    const get = (path) => Promise.all([1, 2].map((page) => tmdb(path, { region: REGION, language: 'en-US', page }))).then((ps) => ps.flatMap((x) => x?.results || []));
+    const [now, soon] = await Promise.all([get('/movie/now_playing'), get('/movie/upcoming')]);
+    const items = new Map();
+    for (const m of soon) items.set(m.id, { m, now: false });
+    for (const m of now) items.set(m.id, { m, now: true });
+    const today = todayStr();
+    const list = [...items.values()].filter((x) => !isSeen(x.m) && !isHidden(x.m.id));
+    const liked = (src, id) => (src[id]?.films || []).filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating)[0];
+    const scored = (await pool(list, 6, async (x) => {
+      const meta = await metaOf(x.m.id);
+      if (!meta) return null;
+      const d = meta.d.filter(([id]) => (p.d[id] || 0) > 0 && liked(p.src.d, id)).sort((a, b) => p.d[b[0]] - p.d[a[0]])[0];
+      const a = meta.a.filter(([id]) => (p.a[id] || 0) > 0 && liked(p.src.a, id)).sort((a1, b1) => p.a[b1[0]] - p.a[a1[0]])[0];
+      if (!d && !a) return null;
+      const score = (d ? p.d[d[0]] : 0) + (a ? p.a[a[0]] * 0.6 : 0);
+      const reason = d ? `De ${d[1]}, que dirigiu ${liked(p.src.d, d[0]).name}` : `Com ${a[1]}, de ${liked(p.src.a, a[0]).name}`;
+      const status = x.now ? 'Em cartaz' : x.m.release_date > today ? `Estreia prevista: ${fmtDate(x.m.release_date)}` : 'Em breve no cinema';
+      return { id: x.m.id, meta, score, line: `${status}. ${reason}.` };
+    })).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, 6);
+    if (tk !== discToken) return;
+    if (!scored.length) return bEmpty('b-cinema', 'Nada em cartaz ou chegando com os diretores e atores que você mais curte.');
+    $('#b-cinema .bbody').innerHTML = scored.map((x) => miniRow(x.id, x.meta, x.line)).join('');
+  }
+
+  // ---------- seu perfil ----------
+  async function openProfile() {
+    const box = $('#perfil .sheet-body');
+    $('#perfil').hidden = false;
+    $('#perfil-close').focus();
+    if (!state.key || !hasData()) { box.innerHTML = '<p>Preciso da chave do TMDB e dos seus dados do Letterboxd (passos 1 e 2).</p>'; return; }
+    box.innerHTML = '<p class="wait">Montando seu perfil…</p>';
+    try {
+      const t = await getTaste((txt) => { box.innerHTML = `<p class="wait">${esc(txt)}</p>`; }, { onlyMe: true, big: true });
+      if (!t) { box.innerHTML = '<p>Para montar o perfil eu preciso das suas notas (ratings.csv).</p>'; return; }
+      await loadGenres().catch(() => {});
+      box.innerHTML = profileHtml(t);
+    } catch (e) { box.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
+  }
+  function profileHtml(t) {
+    const p = t.p;
+    const st = p.st;
+    const avg = (s) => stars(roundHalf(s.sum / s.n));
+    const top = (type, sign, min, k) => Object.entries(p[type])
+      .filter(([id, w]) => sign * w > 0 && (st[type][id]?.n || 0) >= min)
+      .sort((a, b) => sign * (b[1] - a[1])).slice(0, k).map(([id, w]) => ({ id, w, ...st[type][id] }));
+    const filmsOf = (s) => listNames([...new Set(s.films.filter((r) => r.rating >= 3.5).sort((a, b) => b.rating - a.rating).map((r) => r.name))].slice(0, 3));
+    const who = (list) => (list.length ? `<ul>${list.map((x) => `<li><b>${esc(x.name)}</b> — média ${avg(x)} em ${x.n} ${x.n === 1 ? 'filme' : 'filmes'}${filmsOf(x) ? `: ${esc(filmsOf(x))}` : ''}</li>`).join('')}</ul>` : '<p class="note">Ainda não dá para dizer.</p>');
+    const dirs = top('d', 1, 1, 5);
+    let acts = top('a', 1, 2, 5);
+    if (acts.length < 3) acts = top('a', 1, 1, 5);
+    const genres = top('g', 1, 1, 6);
+    const maxG = Math.max(1, ...genres.map((x) => x.w));
+    const decs = Object.keys(p.dec).map(Number).sort((a, b) => a - b).map((d) => ({ d, w: p.dec[d], ...st.dec[d] }));
+    const maxD = Math.max(1, ...decs.map((x) => Math.abs(x.w)));
+    const badG = top('g', -1, 1, 3);
+    const badD = top('d', -1, 1, 3);
+    const bar = (label, w, max, right) => `<div class="bar"><span>${esc(label)}</span><i class="${w < 0 ? 'neg' : ''}" style="width:${Math.max(4, Math.round((Math.abs(w) / max) * 100))}%"></i><span>${esc(right)}</span></div>`;
+    return `
+      <p>Baseado em ${t.rated.length} filmes que você avaliou (os de nota mais alta e mais baixa). Sua nota média é <b>${stars(roundHalf(t.mean))}</b>.</p>
+      <h3>Diretores favoritos</h3>${who(dirs)}
+      <h3>Atores e atrizes favoritos</h3>${who(acts)}
+      <h3>Gêneros que você mais curte</h3>
+      <p class="note">À direita, a sua nota média em cada um.</p>
+      <div class="bars">${genres.map((x) => bar(genreNames[x.id] || 'Gênero', x.w, maxG, avg(x))).join('') || '<p class="note">Ainda não dá para dizer.</p>'}</div>
+      <h3>Décadas</h3>
+      <p class="note">Verde: você costuma gostar. Vermelho: costuma não gostar.</p>
+      <div class="bars">${decs.map((x) => bar(decLabel(x.d), x.w, maxD, avg(x))).join('')}</div>
+      <h3>Costuma não curtir</h3>
+      ${badG.length || badD.length ? `<ul>${[...badG.map((x) => `<li>${esc(genreNames[x.id] || 'Gênero')} — média ${avg(x)}</li>`), ...badD.map((x) => `<li>Filmes de <b>${esc(x.name)}</b> — média ${avg(x)}</li>`)].join('')}</ul>` : '<p class="note">Nada que se repita.</p>'}`;
+  }
 
   function setTitles() {
     const off = state.off ? ', fora dos streamings' : '';
@@ -595,27 +944,30 @@
     $('#results').hidden = false;
     for (const d of $$('#setup details')) d.open = false;
     for (const b of $$('.actions button')) b.disabled = true;
+    for (const k of Object.keys(cardOf)) { closeOptions(k); wait(cardOf[k], 'Carregando…'); }
     buildSeen();
-    for (const k of Object.keys(cardOf)) wait(cardOf[k], 'Carregando…');
     $('#results').scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-    const task = async (k, build, after = []) => {
+    const pTaste = getTaste((t) => wait('c-foryou', t)).then((t) => { curTaste = t; return t; }).catch(() => null);
+    const task = async (k, build, after = [], before = null) => {
       const id = cardOf[k];
       try {
         await build((t) => wait(id, t));
         await Promise.allSettled(after); // espera os outros cartões para não repetir filme
+        if (before) await before().catch(() => {});
         await shows[k]();
       } catch (e) {
         empty(id, e.message || 'Algo deu errado. Tente de novo.');
       }
       for (const b of $$(`#${id} .actions button`)) b.disabled = false;
     };
-    const pT = task('trending', buildTrending);
-    const pW = task('watchlist', buildWatchlist);
-    await Promise.all([pT, pW, task('foryou', buildForYou, [pT, pW])]);
+    const pT = task('trending', buildTrending, [pTaste]);
+    const pW = task('watchlist', buildWatchlist, [pTaste]);
+    await Promise.all([pT, pW, task('foryou', async (prog) => buildForYou(prog, await pTaste), [pT, pW], pickDaily)]);
     go.disabled = false;
     go.textContent = 'Recomendar de novo';
     running = false;
+    runDiscoveries();
   }
 
   // ---------- aviso: chegou na watchlist ----------
@@ -628,8 +980,8 @@
     const fresh = found.filter((x) => !prev.ids.includes(x.id) && !isHidden(x.id)).slice(0, 6);
     if (!fresh.length) return;
     const items = await pool(fresh, 4, async (x) => {
-      const [d, on] = await Promise.all([tmdb(`/movie/${x.id}`, { language: 'pt-BR' }), availOn(x.id)]);
-      return d ? `<li><b>${esc(d.title)}</b> ${yearOf(d.release_date) ? `(${yearOf(d.release_date)})` : ''} — ${esc(listNames(on.map((p) => p.name)))}</li>` : '';
+      const [m, on] = await Promise.all([metaOf(x.id), availOn(x.id)]);
+      return m ? `<li><b>${esc(m.t)}</b> ${m.y ? `(${m.y})` : ''} — ${esc(listNames(on.map((p) => p.name)))}</li>` : '';
     });
     const box = $('#news');
     box.innerHTML = `<h2>Chegou nos seus streamings</h2><ul>${items.join('')}</ul><button type="button" class="link" id="news-ok">Ok, entendi</button>`;
@@ -655,7 +1007,7 @@
   function drawProviders() {
     const q = norm($('#prov-filter').value);
     const mineIds = state.providers.map((p) => p.id);
-    let list = q ? providers.filter((p) => norm(p.name).includes(q)) : providers.slice(0, 18);
+    const list = q ? providers.filter((p) => norm(p.name).includes(q)) : providers.slice(0, 18);
     if (!q) for (const p of providers) if (mineIds.includes(p.id) && !list.includes(p)) list.push(p); // os marcados sempre aparecem
     $('#providers').innerHTML = list.map((p) => `
       <button type="button" class="prov" data-id="${p.id}" aria-pressed="${mineIds.includes(p.id)}">
@@ -671,13 +1023,26 @@
       const sel = $('#genre');
       const names = Object.entries(genreNames).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
       sel.innerHTML = '<option value="">Qualquer</option>' + names.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join('');
-      sel.value = state.filter.genre || '';
+      sel.value = f().genre || '';
     } catch { /* sem chave válida ainda */ }
   }
 
   function drawFilter() {
-    for (const b of $$('.seg button')) b.setAttribute('aria-pressed', String(Number(b.dataset.dur) === (state.filter.dur || 0)));
-    $('#genre').value = state.filter.genre || '';
+    for (const b of $$('#seg-dur button')) b.setAttribute('aria-pressed', String(Number(b.dataset.dur) === (f().dur || 0)));
+    for (const b of $$('#seg-mood button')) b.setAttribute('aria-pressed', String(b.dataset.mood === (f().mood || '')));
+    $('#genre').value = f().genre || '';
+    $('#f-vote').value = String(f().vote || 0);
+    $('#f-dec').value = f().dec || '';
+    $('#f-country').value = f().country || '';
+    $('#f-lang').value = f().lang || '';
+    const n = ['vote', 'dec', 'country', 'lang'].filter((k) => f()[k]).length;
+    $('#mf-count').textContent = n ? String(n) : '';
+  }
+  function setFilter(patch) {
+    Object.assign(state.filter, patch);
+    LS.set('filter', state.filter);
+    drawFilter();
+    rerunIfShown();
   }
 
   function drawHidden() {
@@ -705,6 +1070,7 @@
     $('#duo-on').checked = duoOn();
     if (state.partner && document.activeElement !== $('#duo-name')) $('#duo-name').value = state.partner.name || '';
     $('#lb-user').value = state.user;
+    $('#profile-btn').hidden = !(state.key && lb.ratings.length);
     const um = $('#user-msg');
     if (!state.user) msg(um, 'Com o usuário, os filmes novos do seu diário entram sozinhos, sem exportar de novo.');
     else if (diaryActive()) msg(um, `Atualização automática ligada. Última leitura do diário: ${when(state.diary.atualizado)}.`);
@@ -836,25 +1202,42 @@
     setTitles();
   });
 
-  $('.seg').addEventListener('click', (e) => {
+  // filtros
+  $('#seg-dur').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-dur]');
-    if (!b) return;
-    state.filter.dur = Number(b.dataset.dur);
-    LS.set('filter', state.filter);
-    drawFilter();
-    rerunIfShown();
+    if (b) setFilter({ dur: Number(b.dataset.dur) });
   });
-  $('#genre').addEventListener('change', (e) => {
-    state.filter.genre = e.target.value;
-    LS.set('filter', state.filter);
-    rerunIfShown();
+  $('#seg-mood').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-mood]');
+    if (b) setFilter({ mood: b.dataset.mood });
   });
+  $('#genre').addEventListener('change', (e) => setFilter({ genre: e.target.value }));
+  $('#f-vote').addEventListener('change', (e) => setFilter({ vote: Number(e.target.value) }));
+  $('#f-dec').addEventListener('change', (e) => setFilter({ dec: e.target.value }));
+  $('#f-country').addEventListener('change', (e) => setFilter({ country: e.target.value }));
+  $('#f-lang').addEventListener('change', (e) => setFilter({ lang: e.target.value }));
+  $('#f-clear').addEventListener('click', () => setFilter({ ...FILTER0 }));
 
   $('#go').addEventListener('click', run);
-  $('#results').addEventListener('click', async (e) => {
+  $('#profile-btn').addEventListener('click', openProfile);
+
+  // cliques nos cartões (inclui o filme do dia)
+  $('main').addEventListener('click', async (e) => {
     const t = e.target.closest('.trailer-btn');
     if (t) { openTrailer(t.dataset.yt); return; }
-    const b = e.target.closest('.again, .nope');
+    const sh = e.target.closest('.share');
+    if (sh) { share(sh.closest('.film')); return; }
+    const op = e.target.closest('.opt');
+    if (op) {
+      const k = op.dataset.k;
+      closeOptions(k);
+      try { await shows[k](Number(op.dataset.id)); } catch (err) { empty(cardOf[k], err.message); }
+      $(`#${cardOf[k]}`).scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const ob = e.target.closest('.opts');
+    if (ob) { toggleOptions(ob.dataset.k, ob); return; }
+    const b = e.target.closest('.actions .again, .actions .nope');
     if (!b) return;
     const k = b.dataset.k;
     const card = $(`#${cardOf[k]}`);
@@ -865,10 +1248,17 @@
       LS.set('hidden', state.hidden);
       drawHidden();
     }
+    closeOptions(k);
     const btns = [...card.querySelectorAll('.actions button')];
     btns.forEach((x) => { x.disabled = true; });
     try { await shows[k](); } catch (err) { empty(cardOf[k], err.message); }
     btns.forEach((x) => { x.disabled = false; });
+  });
+  $('#double-again').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    try { await showDouble(false); } catch (err) { bEmpty('b-double', err.message); }
+    b.disabled = false;
   });
 
   $('#hidden-list').addEventListener('click', (e) => {
@@ -881,7 +1271,7 @@
 
   $('#news').addEventListener('click', (e) => { if (e.target.id === 'news-ok') $('#news').hidden = true; });
 
-  // trailer
+  // trailer e perfil (janelas por cima)
   function openTrailer(key) {
     if (!/^[\w-]{6,20}$/.test(key)) return;
     $('#trailer .video').innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${key}?autoplay=1&rel=0" title="Trailer" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
@@ -889,9 +1279,16 @@
     $('#trailer-close').focus();
   }
   function closeTrailer() { $('#trailer .video').innerHTML = ''; $('#trailer').hidden = true; }
+  const closeProfile = () => { $('#perfil').hidden = true; };
   $('#trailer-close').addEventListener('click', closeTrailer);
   $('#trailer').addEventListener('click', (e) => { if (e.target.id === 'trailer') closeTrailer(); });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#trailer').hidden) closeTrailer(); });
+  $('#perfil-close').addEventListener('click', closeProfile);
+  $('#perfil').addEventListener('click', (e) => { if (e.target.id === 'perfil') closeProfile(); });
+  addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('#trailer').hidden) closeTrailer();
+    else if (!$('#perfil').hidden) closeProfile();
+  });
 
   // Apagar tudo: pede um segundo toque para confirmar
   let resetArmed = null;
@@ -921,6 +1318,9 @@
     if (allSet) msg($('#go-msg'), state.off ? 'Tudo pronto. Modo: fora dos streamings.' : `Tudo pronto. ${state.providers.length === 1 ? 'Streaming: ' + state.providers[0].name : state.providers.length + ' streamings marcados'}.`);
     loadProviders();
     loadGenreSelect();
+    // filme do dia já escolhido hoje: mostra logo de cara
+    const daily = LS.get('daily', null);
+    if (state.key && daily && daily.date === todayStr() && !isHidden(daily.id)) renderDaily(daily);
     // confere em segundo plano se chegou algo da watchlist
     if (allSet && !duoOn() && !state.off) buildWatchlist().catch(() => {});
   })();

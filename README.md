@@ -14,7 +14,7 @@ Três filmes para hoje, a partir do seu Letterboxd, no streaming que você escol
 3. **Streamings**: marque todos os que você assina. Ou ligue **Fora dos streamings** para achar filmes para alugar, comprar ou procurar em mídia física.
 4. Toque em **Recomendar filmes**.
 
-Também dá para filtrar por duração e gênero, esconder filmes, ver o trailer e usar o modo "com alguém".
+Também tem: filtros (duração, clima, gênero, nota, década, país e idioma), nota prevista, mais opções por cartão, compartilhar, trailer, filme do dia, sessão dupla, filmografia dos seus diretores favoritos, estreias no cinema, seu perfil de cinéfilo, "não quero ver" e o modo "com alguém".
 
 Sua chave, seu .zip e suas escolhas ficam salvos só no navegador do aparelho. O GitHub só guarda o diário público do Letterboxd configurado no projeto (`dados/diario.json`).
 

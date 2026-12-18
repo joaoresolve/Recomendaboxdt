@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <header class="top">
@@ -25,6 +25,11 @@
 
 <main class="wrap">
   <div id="news" class="news" hidden></div>
+
+  <section id="c-daily" class="daily" hidden aria-label="Filme do dia">
+    <h2>Filme do dia</h2>
+    <div class="film"></div>
+  </section>
 
   <section id="setup" class="panel">
     <details id="step-key" open>
@@ -94,20 +99,48 @@
   </section>
 
   <section class="filters" aria-label="Filtro do dia">
-    <div class="seg" role="group" aria-label="Duração">
+    <div class="seg" id="seg-dur" role="group" aria-label="Duração">
       <span class="lab">Duração</span>
       <button type="button" data-dur="0" aria-pressed="true">Qualquer</button>
       <button type="button" data-dur="100" aria-pressed="false">Até 1h40</button>
       <button type="button" data-dur="120" aria-pressed="false">Até 2h</button>
     </div>
+    <div class="seg" id="seg-mood" role="group" aria-label="Clima">
+      <span class="lab">Clima</span>
+      <button type="button" data-mood="" aria-pressed="true">Qualquer</button>
+      <button type="button" data-mood="leve" aria-pressed="false">Leve</button>
+      <button type="button" data-mood="pensar" aria-pressed="false">Pra pensar</button>
+      <button type="button" data-mood="chorar" aria-pressed="false">Pra chorar</button>
+      <button type="button" data-mood="tensao" aria-pressed="false">Tensão</button>
+    </div>
     <label class="genre"><span class="lab">Gênero</span>
       <select id="genre"><option value="">Qualquer</option></select>
     </label>
+    <details class="more-filters" id="more-filters">
+      <summary>Mais filtros <span id="mf-count"></span></summary>
+      <div class="mf">
+        <label>Nota mínima
+          <select id="f-vote"><option value="0">Qualquer</option><option value="6">6 ou mais</option><option value="7">7 ou mais</option><option value="8">8 ou mais</option></select>
+        </label>
+        <label>Década
+          <select id="f-dec"><option value="">Qualquer</option><option value="2020">Anos 2020</option><option value="2010">Anos 2010</option><option value="2000">Anos 2000</option><option value="1990">Anos 90</option><option value="1980">Anos 80</option><option value="1970">Anos 70</option><option value="1960">Anos 60</option><option value="1950">Anos 50</option><option value="old">Antes de 1950</option></select>
+        </label>
+        <label>País de origem
+          <select id="f-country"><option value="">Qualquer</option><option value="BR">Brasil</option><option value="US">Estados Unidos</option><option value="GB">Reino Unido</option><option value="FR">França</option><option value="IT">Itália</option><option value="ES">Espanha</option><option value="DE">Alemanha</option><option value="AR">Argentina</option><option value="MX">México</option><option value="JP">Japão</option><option value="KR">Coreia do Sul</option><option value="IN">Índia</option></select>
+        </label>
+        <label>Idioma original
+          <select id="f-lang"><option value="">Qualquer</option><option value="pt">Português</option><option value="en">Inglês</option><option value="es">Espanhol</option><option value="fr">Francês</option><option value="it">Italiano</option><option value="de">Alemão</option><option value="ja">Japonês</option><option value="ko">Coreano</option><option value="zh">Chinês</option><option value="hi">Hindi</option></select>
+        </label>
+        <p class="note">A nota é a média do público no TMDB, de 0 a 10.</p>
+        <button type="button" id="f-clear" class="link">Limpar todos os filtros</button>
+      </div>
+    </details>
   </section>
 
   <div class="go">
     <button id="go" class="big" type="button">Recomendar filmes</button>
     <p class="msg" id="go-msg"></p>
+    <button id="profile-btn" type="button" class="link" hidden>Ver meu perfil de cinéfilo</button>
   </div>
 
   <section id="results" class="results" hidden>
@@ -117,7 +150,9 @@
       <div class="actions">
         <button class="again" type="button" data-k="watchlist">Sortear outro</button>
         <button class="nope" type="button" data-k="watchlist">Não quero ver</button>
+        <button class="opts" type="button" data-k="watchlist" aria-expanded="false">Ver mais opções</button>
       </div>
+      <div class="more" hidden></div>
     </article>
     <article class="card" id="c-trending">
       <h2>Em alta nos seus streamings</h2>
@@ -125,7 +160,9 @@
       <div class="actions">
         <button class="again" type="button" data-k="trending">Ver outro</button>
         <button class="nope" type="button" data-k="trending">Não quero ver</button>
+        <button class="opts" type="button" data-k="trending" aria-expanded="false">Ver mais opções</button>
       </div>
+      <div class="more" hidden></div>
     </article>
     <article class="card" id="c-foryou">
       <h2>Você deve gostar</h2>
@@ -133,8 +170,31 @@
       <div class="actions">
         <button class="again" type="button" data-k="foryou">Ver outro</button>
         <button class="nope" type="button" data-k="foryou">Não quero ver</button>
+        <button class="opts" type="button" data-k="foryou" aria-expanded="false">Ver mais opções</button>
       </div>
+      <div class="more" hidden></div>
     </article>
+  </section>
+
+  <section id="disc" class="disc" hidden>
+    <h2 class="sec">Mais descobertas</h2>
+    <div class="disc-grid">
+      <article class="panel block" id="b-double">
+        <h3>Sessão dupla</h3>
+        <div class="bbody"></div>
+        <button type="button" class="again" id="double-again">Outra dupla</button>
+      </article>
+      <article class="panel block" id="b-filmo">
+        <h3>Complete a filmografia</h3>
+        <p class="note">Filmes que você ainda não viu dos seus diretores favoritos.</p>
+        <div class="bbody"></div>
+      </article>
+      <article class="panel block" id="b-cinema">
+        <h3>Estreias no cinema</h3>
+        <p class="note">Em cartaz ou chegando aos cinemas do Brasil, de diretores e atores que você curte.</p>
+        <div class="bbody"></div>
+      </article>
+    </div>
   </section>
 
   <details id="hidden-box" class="panel hidden-box" hidden>
@@ -150,6 +210,16 @@
   <p><button id="reset" type="button" class="link">Apagar meus dados deste aparelho</button></p>
 </footer>
 
+<div id="perfil" class="modal sheet" hidden role="dialog" aria-modal="true" aria-labelledby="perfil-title">
+  <div class="sheet-box">
+    <div class="sheet-head">
+      <h2 id="perfil-title">Seu perfil de cinéfilo</h2>
+      <button id="perfil-close" type="button" class="close">Fechar</button>
+    </div>
+    <div class="sheet-body"></div>
+  </div>
+</div>
+
 <div id="trailer" class="modal" hidden role="dialog" aria-modal="true" aria-label="Trailer">
   <div class="modal-box">
     <button id="trailer-close" type="button" class="close">Fechar</button>
@@ -159,6 +229,6 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
-<script src="app.js?v=4"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>
