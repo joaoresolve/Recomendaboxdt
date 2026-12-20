@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -102,10 +102,10 @@
     <p class="mood-sum" id="mood-sum"></p>
 
     <div class="filterbar hscroll" role="group" aria-label="Filtros">
+      <button class="chip press" data-sheet="filtros"><svg class="i"><use href="#i-filter"/></svg>Filtros <span class="badge" id="f-badge" hidden></span></button>
       <button class="chip press" data-dur="0" aria-pressed="true"><svg class="i"><use href="#i-clock"/></svg>Qualquer duração</button>
       <button class="chip press" data-dur="100" aria-pressed="false">Até 1h40</button>
       <button class="chip press" data-dur="120" aria-pressed="false">Até 2h</button>
-      <button class="chip press" data-sheet="filtros"><svg class="i"><use href="#i-filter"/></svg>Filtros <span class="badge" id="f-badge" hidden></span></button>
     </div>
 
     <div class="sec-h"><h2>Para hoje</h2><span class="muted small" id="deck-hint">Deslize para ver os 3</span></div>
@@ -120,8 +120,8 @@
         <div class="film"></div>
         <div class="acts">
           <button class="btn dark press again" data-k="watchlist"><svg class="i"><use href="#i-shuffle"/></svg>Sortear outro</button>
-          <button class="btn ghost sq press opts" data-k="watchlist" aria-label="Ver mais opções"><svg class="i"><use href="#i-grid"/></svg></button>
-          <button class="btn ghost sq press nope" data-k="watchlist" aria-label="Não quero ver"><svg class="i"><use href="#i-eyeoff"/></svg></button>
+          <button class="btn ghost sq lbl press opts" data-k="watchlist"><svg class="i"><use href="#i-grid"/></svg><span>Mais opções</span></button>
+          <button class="btn ghost sq lbl press nope" data-k="watchlist"><svg class="i"><use href="#i-eyeoff"/></svg><span>Não quero ver</span></button>
         </div>
       </article>
       <article class="panel card" id="c-trending">
@@ -129,8 +129,8 @@
         <div class="film"></div>
         <div class="acts">
           <button class="btn dark press again" data-k="trending"><svg class="i"><use href="#i-shuffle"/></svg>Sortear outro</button>
-          <button class="btn ghost sq press opts" data-k="trending" aria-label="Ver mais opções"><svg class="i"><use href="#i-grid"/></svg></button>
-          <button class="btn ghost sq press nope" data-k="trending" aria-label="Não quero ver"><svg class="i"><use href="#i-eyeoff"/></svg></button>
+          <button class="btn ghost sq lbl press opts" data-k="trending"><svg class="i"><use href="#i-grid"/></svg><span>Mais opções</span></button>
+          <button class="btn ghost sq lbl press nope" data-k="trending"><svg class="i"><use href="#i-eyeoff"/></svg><span>Não quero ver</span></button>
         </div>
       </article>
       <article class="panel card" id="c-foryou">
@@ -138,8 +138,8 @@
         <div class="film"></div>
         <div class="acts">
           <button class="btn dark press again" data-k="foryou"><svg class="i"><use href="#i-shuffle"/></svg>Sortear outro</button>
-          <button class="btn ghost sq press opts" data-k="foryou" aria-label="Ver mais opções"><svg class="i"><use href="#i-grid"/></svg></button>
-          <button class="btn ghost sq press nope" data-k="foryou" aria-label="Não quero ver"><svg class="i"><use href="#i-eyeoff"/></svg></button>
+          <button class="btn ghost sq lbl press opts" data-k="foryou"><svg class="i"><use href="#i-grid"/></svg><span>Mais opções</span></button>
+          <button class="btn ghost sq lbl press nope" data-k="foryou"><svg class="i"><use href="#i-eyeoff"/></svg><span>Não quero ver</span></button>
         </div>
       </article>
     </div>
@@ -149,20 +149,24 @@
   <!-- DESCOBRIR -->
   <main class="screen" id="s-descobrir" data-screen hidden>
     <header class="topbar"><span class="logo"><svg class="i"><use href="#i-film"/></svg></span><div class="grow"><h1>Descobrir</h1><div class="sub">Ideias além dos 3 de hoje</div></div></header>
-    <div class="disc-grid">
-      <section>
+    <div class="disc">
+      <section class="half">
         <div class="sec-h"><h2>Sessão dupla</h2><button class="more press" id="dbl-again">Outra dupla</button></div>
         <div id="b-double"></div>
       </section>
-      <section>
+      <section class="half">
         <div class="sec-h"><h2>Chegou nos seus streamings</h2></div>
         <div id="b-news"></div>
       </section>
+      <section class="full">
+        <div class="sec-h"><h2>Complete a filmografia</h2><span class="muted small">De quem você já viu 2 ou mais</span></div>
+        <div id="b-filmo"></div>
+      </section>
+      <section class="full">
+        <div class="sec-h"><h2>Estreias no cinema</h2><span class="muted small">De quem você curte</span></div>
+        <div id="b-cinema"></div>
+      </section>
     </div>
-    <div class="sec-h"><h2>Complete a filmografia</h2><span class="muted small">De quem você já viu 2 ou mais</span></div>
-    <div id="b-filmo"></div>
-    <div class="sec-h"><h2>Estreias no cinema</h2><span class="muted small">De quem você curte</span></div>
-    <div id="b-cinema"></div>
   </main>
 
   <!-- PERFIL -->
@@ -246,6 +250,6 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
-<script src="app.js?v=16"></script>
+<script src="app.js?v=17"></script>
 </body>
 </html>

@@ -792,7 +792,7 @@
     const link = /^https:\/\//.test(x.w.link) && (x.on.length || x.w.shop.length || x.w.sn.length) ? x.w.link : '';
     return `<div class="quick">
       ${x.trailer ? `<button type="button" class="press" data-yt="${esc(x.trailer)}">${ic('i-play')}Trailer</button>` : ''}
-      ${link ? `<a class="press" href="${esc(link)}" target="_blank" rel="noopener">${ic(state.off ? 'i-store' : 'i-tv')}Onde assistir</a>` : ''}
+      ${link ? `<a class="press" href="${esc(link)}" target="_blank" rel="noopener">${ic(state.off ? 'i-store' : 'i-tv')}Assistir</a>` : ''}
       ${compact ? '' : `<a class="press" href="https://letterboxd.com/tmdb/${encodeURIComponent(id)}/" target="_blank" rel="noopener">${ic('i-lb')}Letterboxd</a>`}
       <button type="button" class="press share">${ic('i-share')}Enviar</button></div>`;
   }
@@ -1470,7 +1470,7 @@
     const badG = top('g', -1, 5, 3, p.gN);
     let badD = top('d', -1, 2, 3);
     if (!badD.length) badD = top('d', -1, 1, 3);
-    const bar = (label, w, max, right) => `<div class="bar"><span>${esc(label)}</span><span class="track"><i class="${w < 0 ? 'neg' : ''}" style="width:${Math.max(4, Math.round((Math.abs(w) / max) * 100))}%"></i></span><span class="stars">${right}</span></div>`;
+    const bar = (label, w, max, right) => `<div class="bar"><span>${esc(label)}</span><span class="track"><i class="${w < 0 ? 'neg' : ''}" style="width:${Math.max(4, Math.round((Math.abs(w) / max) * 100))}%"></i></span><span><b class="dir ${w < 0 ? 'neg' : ''}" title="${w < 0 ? 'Abaixo' : 'Acima'} da sua média">${w < 0 ? '▼' : '▲'}</b> <span class="stars">${right}</span></span></div>`;
     const lb = mine();
     const seenN = new Set([...lb.watched, ...lb.ratings].map((r) => keyOf(r.name, r.year))).size;
     const bad = [...badG.map((x) => `<div class="person"><div class="txt"><b>${esc(genreNames[x.id] || 'Gênero')}</b><small>${plural(x.n, 'filme', 'filmes')}</small></div><span class="stars small">${avg(x)}</span></div>`),
@@ -1485,8 +1485,8 @@
       <div class="prof-grid">
         <section><div class="sec-h"><h2>Diretores favoritos</h2><span class="muted small">Quem você viu 2+ vezes</span></div><div class="panel people" id="p-d"></div></section>
         <section><div class="sec-h"><h2>Atores e atrizes</h2></div><div class="panel people" id="p-a"></div></section>
-        <section><div class="sec-h"><h2>Gêneros</h2><span class="muted small">À direita, sua média</span></div><div class="panel bars">${gShow.map((x) => bar(genreNames[x.id] || 'Gênero', x.w, maxG, avg(x))).join('') || '<p class="muted small">Ainda não dá para dizer.</p>'}</div></section>
-        <section><div class="sec-h"><h2>Décadas</h2><span class="muted small">Verde: acima da sua média</span></div><div class="panel bars">${decs.map((x) => bar(decLabel(x.d).replace(/^a/, 'A'), x.w, maxD, avg(x))).join('')}</div></section>
+        <section><div class="sec-h"><h2>Gêneros</h2><span class="muted small">▲ acima · ▼ abaixo da sua média</span></div><div class="panel bars">${gShow.map((x) => bar(genreNames[x.id] || 'Gênero', x.w, maxG, avg(x))).join('') || '<p class="muted small">Ainda não dá para dizer.</p>'}</div></section>
+        <section><div class="sec-h"><h2>Décadas</h2><span class="muted small">▲ acima · ▼ abaixo da sua média</span></div><div class="panel bars">${decs.map((x) => bar(decLabel(x.d).replace(/^a/, 'A'), x.w, maxD, avg(x))).join('')}</div></section>
       </div>
       <div class="sec-h"><h2>Costuma não curtir</h2></div>
       <div class="panel people">${bad.join('') || '<p class="muted small">Nada que se repita.</p>'}</div>`;
@@ -1528,7 +1528,7 @@
       + list.map((id) => moodBtn(MOOD[id])).join('')
       + `<button type="button" class="mood all press" data-sheet="climas">${ic('i-grid')}<span>Ver todos os 16</span></button>`;
     const s = $('#mood-sum');
-    if (!sel.length) s.textContent = 'Escolha até 2. Ex.: Mistério + Cinema do mundo.';
+    if (!sel.length) s.textContent = '';
     else s.innerHTML = `Clima: <b>${esc(sel.map((id) => MOOD[id].n).join(' + '))}</b> <button type="button" data-clear-mood>Limpar</button>${sel.length === 1 ? '<span>· dá para somar mais um</span>' : ''}`;
     const ml = $('#mood-list');
     if (ml) ml.innerHTML = moodListHtml();
