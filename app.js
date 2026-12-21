@@ -14,11 +14,29 @@
   // (Os caches do TMDB ficam só no aparelho, para deixar o app rápido.)
   const SYNC = ['lb', 'providers', 'off', 'filter', 'hidden', 'partner', 'duo', 'daily', 'wlavail', 'hoje', 'chegou', 'surpresas', 'ordens'];
   let pushT = null;
+  // O que mudou neste aparelho e ainda não chegou ao servidor (fica guardado mesmo se o app fechar).
+  // k: chave -> número da mudança; h: id do filme escondido (ou mostrado de novo) -> número da mudança
+  let rev = Date.now();
+  const readPend = () => { const p = LS.get('pend', null); return { k: p?.k || {}, h: p?.h || {} }; };
+  const hasPend = () => { const p = readPend(); return Object.keys(p.k).length + Object.keys(p.h).length > 0; };
+  function markPend(k, before, after) {
+    const p = readPend();
+    rev += 1;
+    if (k === 'hidden') { // cada filme escondido conta sozinho, para um aparelho não desfazer o que o outro escondeu
+      const a = before || {};
+      const b = after || {};
+      for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) if ((id in a) !== (id in b)) p.h[id] = rev;
+    } else p.k[k] = rev;
+    LS.set('pend', p, true);
+  }
+  const pushSoon = (ms = 800) => { clearTimeout(pushT); pushT = setTimeout(() => { pushT = null; pushData(); }, ms); };
   const LS = {
     get(k, d) { try { const v = localStorage.getItem('rbx:' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
     set(k, v, quiet) {
+      const sync = !quiet && SYNC.includes(k);
+      const before = sync && k === 'hidden' ? LS.get(k, {}) : null;
       try { localStorage.setItem('rbx:' + k, JSON.stringify(v)); } catch { /* cheio ou bloqueado */ }
-      if (!quiet && SYNC.includes(k)) { clearTimeout(pushT); pushT = setTimeout(() => { pushT = null; pushData(); }, 800); }
+      if (sync) { markPend(k, before, v); pushSoon(); }
     },
   };
   const FILTER0 = { dur: 0, genre: '', moods: [], vote: 0, dec: '', country: '', lang: '' };
@@ -91,37 +109,81 @@
     if (r.status === 401 && path !== '/entrar') { loggedOut(); throw new Error('Entre de novo com sua senha.'); }
     return { status: r.status, ok: r.ok, body };
   }
-  // Junta os dados deste aparelho e manda para o servidor
-  let pushing = Promise.resolve();
+  // Manda para o servidor só o que mudou neste aparelho. Se não der, fica guardado e tenta de novo depois.
+  // Devolve true quando não sobrou nada para enviar.
+  let pushing = Promise.resolve(true);
+  let wiping = false; // apagando tudo: não envia mais nada
   function pushData(keep) {
-    if (!state.token) return pushing;
-    const dados = {};
-    for (const k of SYNC) { const v = LS.get(k, undefined); if (v !== undefined) dados[k] = v; }
-    const body = JSON.stringify({ dados });
-    pushing = pushing.then(() => api('/dados', { method: 'PUT', body, keepalive: !!keep && body.length < 60000 })).catch(() => {});
+    pushing = pushing.then(() => sendPend(keep));
     return pushing;
   }
-  // Traz os dados do servidor para este aparelho (o servidor manda)
+  async function sendPend(keep) {
+    if (!hasPend()) return true;
+    if (!state.token || wiping) return false;
+    const p = readPend();
+    const hidden = LS.get('hidden', {}) || {};
+    const dados = {};
+    const escondidos = {};
+    for (const k of Object.keys(p.k)) dados[k] = LS.get(k, null);
+    for (const id of Object.keys(p.h)) escondidos[id] = hidden[id] || null;
+    const body = JSON.stringify({ dados, escondidos });
+    let ok = false;
+    try { ok = (await api('/dados/mudar', { method: 'POST', body, keepalive: !!keep && body.length < 20000 })).ok; } catch { /* sem internet */ }
+    if (!ok) { if (!pushT && state.token) pushSoon(30e3); return false; }
+    const now = readPend(); // o que mudou de novo durante o envio continua na fila
+    for (const [k, n] of Object.entries(p.k)) if (now.k[k] === n) delete now.k[k];
+    for (const [id, n] of Object.entries(p.h)) if (now.h[id] === n) delete now.h[id];
+    LS.set('pend', now, true);
+    return !hasPend();
+  }
+  // Traz os dados do servidor para este aparelho. O servidor manda, menos no que ainda não foi enviado daqui.
+  // Devolve as chaves que mudaram.
   function applyRemote(d) {
+    const p = readPend();
+    const changed = [];
     for (const k of SYNC) {
-      if (k in d) LS.set(k, d[k], true);
-      else try { localStorage.removeItem('rbx:' + k); } catch { /* ignora */ }
+      if (k in p.k) continue;
+      const before = LS.get(k, null);
+      let v = k in d ? d[k] : null;
+      if (k === 'hidden') {
+        v = { ...(v || {}) };
+        for (const id of Object.keys(p.h)) { if (before?.[id]) v[id] = before[id]; else delete v[id]; }
+      }
+      if (stable(before) === stable(v)) continue;
+      changed.push(k);
+      if (v === null) try { localStorage.removeItem('rbx:' + k); } catch { /* ignora */ }
+      else LS.set(k, v, true);
     }
+    if (!changed.length) return changed;
     state.lb = LS.get('lb', null);
-    state.providers = LS.get('providers', []);
+    state.providers = LS.get('providers', null) || [];
     state.off = LS.get('off', false);
     state.filter = fixFilter(LS.get('filter', {}));
-    state.hidden = LS.get('hidden', {});
+    state.hidden = LS.get('hidden', null) || {};
     state.partner = LS.get('partner', null);
     state.duo = LS.get('duo', false);
-    invalidate();
+    if (changed.some((k) => ['lb', 'providers', 'off', 'partner', 'duo', 'filter'].includes(k))) invalidate();
+    return changed;
   }
-  async function pullData() {
-    if (!state.token) return;
-    const r = await api('/dados');
-    if (!r.ok) throw new Error(r.body?.erro || 'Não consegui ler seus dados no servidor.');
-    if (r.body.dados) applyRemote(r.body.dados);
-    else if (state.lb || state.providers.length) await pushData(); // servidor vazio: leva o que já está neste aparelho
+  // texto igual para dados iguais, mesmo que o banco devolva os campos em outra ordem
+  const stable = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x)) || 'null';
+  async function pullData(okToApply = () => true) {
+    if (!state.token) return [];
+    for (let i = 0; ; i++) {
+      await pushData();
+      const at = rev;
+      const r = await api('/dados');
+      if (!r.ok) throw new Error(r.body?.erro || 'Não consegui ler seus dados no servidor.');
+      if (at !== rev && i < 3) continue; // algo mudou aqui enquanto a resposta vinha: lê de novo
+      if (at !== rev || !okToApply()) return [];
+      if (r.body.dados) return applyRemote(r.body.dados);
+      if (!started && (state.lb || state.providers.length)) { // servidor vazio: leva o que já está neste aparelho
+        for (const k of SYNC) { const v = LS.get(k, null); if (v !== null) markPend(k, {}, v); }
+        await pushData();
+      }
+      return [];
+    }
   }
 
   // ---------- TMDB (pelo servidor, que guarda a chave) ----------
@@ -187,9 +249,9 @@
   }
 
   // Onde o filme está disponível no Brasil (guardado por 3 dias)
-  async function providersOf(id) {
+  async function providersOf(id, maxAge = 3 * DAY) {
     const c = cache.prov[id];
-    if (c && c.v === 2 && Date.now() - c.t < 3 * DAY) return c; // v2: as antigas vieram vazias por erro do servidor
+    if (c && c.v === 2 && Date.now() - c.t < maxAge) return c; // v2: as antigas vieram vazias por erro do servidor
     const d = await tmdb(`/movie/${id}/watch/providers`);
     const r = d?.results?.[REGION];
     const streams = r ? [...(r.flatrate || []), ...(r.free || []), ...(r.ads || [])] : [];
@@ -207,6 +269,12 @@
   };
   // Serve para as sugestões? Normal: está num dos seus streamings. Fora dos streamings: não está em nenhum.
   const fits = async (id) => (state.off ? (await providersOf(id)).ids.length === 0 : (await availOn(id)).length > 0);
+  // Um filme guardado ainda vale? (não foi visto nem escondido, e continua onde assistir; confere de novo a cada 12 horas)
+  async function stillOk(id) {
+    if (isHidden(id) || seenIds.has(id)) return false;
+    await providersOf(id, DAY / 2);
+    return fits(id);
+  }
   const provIds = () => state.providers.map((p) => p.id).join('|');
   const pname = () => (state.providers.length === 1 ? state.providers[0].name : 'seus streamings');
   const noPrefix = () => (state.providers.length === 1 ? 'no ' : 'nos ');
@@ -426,6 +494,11 @@
       if (c) seenIds.add(c.id);
     }
   }
+  // Acha no TMDB todos os filmes já vistos (com ou sem nota), porque o nome às vezes muda entre os sites
+  async function ensureSeen(progress = () => {}) {
+    await resolveMany(people().flatMap((p) => [...p.data.watched, ...p.data.ratings]), (d, t) => { if (d < t) progress(`Conferindo o que ${duoOn() ? 'vocês já viram' : 'você já viu'}: ${d} de ${t} filmes…`); });
+    buildSeen();
+  }
   // compara nome + ano (aceita 1 ano de diferença, que às vezes muda entre sites)
   const matches = (set, m) => {
     const y = yearOf(m.release_date);
@@ -568,14 +641,29 @@
       }
       const wl = [...seen.values()].filter((r) => !seenKeys.has(keyOf(r.name, r.year)));
       const found = [];
+      const known = []; // todos os filmes da watchlist que deu para conferir
+      const unsure = []; // achados, mas sem saber onde passam agora
+      let failed = 0;
       let done = 0;
       await pool(wl, 6, async (item) => {
-        const m = await resolve(item);
-        if (m && !seenIds.has(m.id) && await fits(m.id)) found.push({ id: m.id, owners: item.owners, meta: await metaOf(m.id) });
+        let m = null;
+        try {
+          m = await resolve(item);
+          if (m && !seenIds.has(m.id)) {
+            const ok = await fits(m.id);
+            const meta = ok ? await metaOf(m.id) : null;
+            known.push(m.id);
+            if (ok) found.push({ id: m.id, owners: item.owners, meta });
+          }
+        } catch (e) { // falhou só este filme: pula e segue com os outros
+          failed += 1;
+          if (m) unsure.push(m.id);
+          if (!state.token || (failed >= 8 && failed * 2 > done)) throw e; // está tudo fora do ar
+        }
         progress(`Olhando ${duoOn() ? 'as watchlists' : 'sua watchlist'}: ${++done} de ${wl.length}…`);
       });
-      rec.watchlist = { all: found, list: [], i: -1, total: wl.length, sig, at: Date.now(), seen: new Set() };
-      if (!duoOn() && !state.off) await checkNews(found);
+      rec.watchlist = { all: found, list: [], i: -1, total: wl.length, failed, sig, at: failed ? 0 : Date.now(), seen: new Set() };
+      if (!duoOn() && !state.off) await checkNews(found, known, unsure);
     })();
     wlPromise.sig = sig;
     return wlPromise.finally(() => { wlPromise = null; });
@@ -858,6 +946,7 @@
     if (!it) {
       if (!ok.length) {
         if (!w.total) return putEmpty('watchlist', duoOn() ? 'As watchlists de vocês estão vazias no .zip.' : 'Sua watchlist está vazia no arquivo do Letterboxd.');
+        if (w.failed) throw new Error(`Não consegui conferir ${plural(w.failed, 'filme', 'filmes')} ${wlName()} agora. Toque em atualizar para tentar de novo.`);
         return putEmpty('watchlist', withFilter(state.off
           ? `Todos os filmes ${wlName()} estão em algum streaming agora.`
           : `Nenhum filme ${wlName()} está ${noPrefix()}${pname()} agora.`));
@@ -887,7 +976,9 @@
       if (!ok.length) return putEmpty('trending', withFilter(`Não achei filme em alta ${inWhere()} que ${duoOn() ? 'vocês ainda não viram' : 'você ainda não viu'}.`));
       const cand = ok.filter((x) => !avoid.has(x.id));
       const use = cand.length ? cand : ok;
-      m = use.find((x) => t.list.indexOf(x) > t.i) || use[0];
+      const order = [...use.filter((x) => t.list.indexOf(x) > t.i), ...use.filter((x) => t.list.indexOf(x) <= t.i)];
+      for (const x of order.slice(0, 20)) if (await fits(x.id).catch(() => false)) { m = x; break; } // confere onde passa antes de mostrar
+      m ||= order[0];
     }
     t.i = t.list.indexOf(m);
     const where = state.providers.length === 1 ? `do ${pname()}` : 'entre os seus streamings';
@@ -946,7 +1037,7 @@
     if (listsSig === sig && listsP) return listsP;
     listsSig = sig;
     listsP = (async () => {
-      buildSeen();
+      await ensureSeen();
       const taste = await getTaste().then((t) => { curTaste = t; if (t) moodOrderFrom(t.p); return t; }).catch(() => null);
       rec.trending = { list: [], i: -1 };
       await Promise.all([
@@ -955,10 +1046,18 @@
         buildForYou(() => {}, taste).catch(() => { rec.foryou = { list: [], ranked: [], i: -1, scanned: 0, failed: true }; }),
       ]);
     })();
+    listsP.catch(() => { if (listsSig === sig) listsSig = ''; }); // não deu: tenta de novo na próxima vez
     return listsP;
   }
 
-  async function run() {
+  // Conta o que está mexendo nos cartões agora, para a sincronização esperar
+  let busy = 0;
+  const busyWith = (fn) => async (...a) => { busy += 1; try { return await fn(...a); } finally { busy -= 1; } };
+  const run = busyWith(runNow);
+  const restoreOrRun = busyWith(restoreNow);
+  const cardAction = busyWith(cardActionNow);
+
+  async function runNow() {
     if (running) { runAgain = true; return; }
     if (onbStep()) { showOnboarding(); return; }
     running = true;
@@ -975,12 +1074,14 @@
     buildSeen();
     rec.trending = { list: [], i: -1 };
     rec.foryou = { list: [], ranked: [], i: -1, scanned: 0, failed: true };
-    const pTaste = getTaste((t) => wait('c-foryou', t)).then((t) => { curTaste = t; if (t) moodOrderFrom(t.p); return t; }).catch(() => null);
-    const bW = buildWatchlist((t) => wait('c-watchlist', t));
-    const bT = buildTrending();
-    const bF = pTaste.then((t) => buildForYou((x) => wait('c-foryou', x), t));
+    const pSeen = ensureSeen((t) => { for (const k of Object.keys(cardOf)) wait(cardOf[k], t); }); // antes de sugerir qualquer filme
+    const pTaste = pSeen.then(() => getTaste((t) => wait('c-foryou', t))).then((t) => { curTaste = t; if (t) moodOrderFrom(t.p); return t; }).catch(() => null);
+    const bW = pSeen.then(() => buildWatchlist((t) => wait('c-watchlist', t)));
+    const bT = pSeen.then(buildTrending);
+    const bF = Promise.all([pTaste, pSeen]).then(([t]) => buildForYou((x) => wait('c-foryou', x), t));
     listsSig = sig;
     listsP = Promise.allSettled([bW, bT, bF]);
+    pSeen.catch(() => { if (listsSig === sig) listsSig = ''; });
     const show = async (k, build, after = [], before = null) => {
       const id = cardOf[k];
       try {
@@ -1008,39 +1109,44 @@
   }
 
   // Abre o app: mostra as sugestões guardadas; só troca o cartão cujo filme foi visto ou escondido
-  async function restoreOrRun() {
+  async function restoreNow() {
     const h = LS.get('hoje', null);
     if (!h || h.sig !== todaySig()) return run();
     setTitles();
     drawWho();
     for (const k of Object.keys(cardOf)) { wait(cardOf[k], 'Carregando…'); setActs(cardOf[k], false); }
     buildSeen();
+    await ensureSeen((x) => { for (const k of Object.keys(cardOf)) wait(cardOf[k], x); }).catch(() => {});
     const t = await getTaste((x) => wait('c-foryou', x)).catch(() => null);
     curTaste = t;
     if (t) moodOrderFrom(t.p);
     buildSeen();
     const daily = LS.get('daily', null);
-    const dailyOk = daily && daily.date === todayStr() && !isHidden(daily.id) && !seenIds.has(daily.id);
+    const dailyOk = daily && daily.date === todayStr() && await stillOk(daily.id).catch(() => true);
     if (dailyOk) renderDaily(daily);
     const bad = [];
+    const gone = [];
     await Promise.all(Object.keys(cardOf).map(async (k) => {
       const c = h.cards[k];
       const id = cardOf[k];
       if (!c) { bad.push(k); return; }
       if (c.empty) { bad.push(k); return; } // cartão vazio: tenta de novo ao abrir
       if (isHidden(c.id) || seenIds.has(c.id) || (c.m && isSeen({ id: c.id, ...c.m }))) { bad.push(k); return; }
+      if (!(await stillOk(c.id).catch(() => true))) { gone.push(c.id); bad.push(k); return; } // saiu do streaming
       try { await renderFilm(id, c.id, c.why, { rec: c.rec }); cur[k] = c; } catch { bad.push(k); return; }
       setActs(id, true);
     }));
     drawNews();
     if (!bad.length && dailyOk) { ensureLists().catch(() => {}); return; } // prepara o "Sortear outro" em segundo plano
     for (const k of bad) wait(cardOf[k], 'Trocando por outro…');
+    for (const id of gone) avoid.add(id);
     await ensureLists().catch(() => {});
     for (const k of bad) {
       try { await shows[k](); } catch (e) { emptyCard(cardOf[k], e.message); }
       setActs(cardOf[k], true);
     }
     if (!dailyOk) await pickDaily().catch(() => {});
+    for (const id of gone) avoid.delete(id);
   }
 
   function refreshIfChanged() {
@@ -1053,8 +1159,37 @@
     if (!h || h.sig !== todaySig()) run();
   }
 
+  // Ao voltar para o app: envia o que ficou guardado e busca o que mudou nos outros aparelhos
+  let syncAt = 0;
+  let syncT = null;
+  let syncing = false;
+  const canApply = () => !busy && !surprising && !$('#sheet-root').innerHTML;
+  async function resync() {
+    if (!started || !state.token || onbStep() || wiping || syncing || Date.now() - syncAt < 10e3) return;
+    clearTimeout(syncT);
+    if (!canApply()) { syncT = setTimeout(resync, 3000); return; } // no meio de alguma coisa: espera
+    syncing = true;
+    let changed = [];
+    let late = false;
+    try {
+      changed = await pullData(() => { late = !canApply(); return !late; });
+      if (!late) syncAt = Date.now();
+    } catch { /* sem internet: tenta na próxima volta */ }
+    syncing = false;
+    if (late) { syncT = setTimeout(resync, 3000); return; }
+    if (!changed.length || !state.token) return;
+    if (onbStep()) { showOnboarding(); return; }
+    drawMoods();
+    drawFilterBar();
+    drawSettings();
+    setTitles();
+    drawWho();
+    if (changed.includes('chegou')) drawNews();
+    if (changed.some((k) => k !== 'ordens' && k !== 'surpresas' && k !== 'wlavail' && k !== 'chegou')) restoreOrRun();
+  }
+
   // "Sortear outro" e "Não quero ver"
-  async function cardAction(k, hide) {
+  async function cardActionNow(k, hide) {
     const id = cardOf[k];
     const box = filmBox(id);
     const prevId = box.dataset.id ? Number(box.dataset.id) : null;
@@ -1112,7 +1247,7 @@
   async function pickDaily() {
     const today = todayStr();
     const saved = LS.get('daily', null);
-    if (saved && saved.date === today && !seenIds.has(saved.id) && !isHidden(saved.id)) return renderDaily(saved);
+    if (saved && saved.date === today && await stillOk(saved.id).catch(() => true)) return renderDaily(saved);
     if (rec.foryou.none || rec.foryou.failed) return;
     await fillForYou(8);
     const cands = rec.foryou.list.filter((c) => !isHidden(c.m.id) && !shownElsewhere('c-daily', c.m.id)).slice(0, 5);
@@ -1141,12 +1276,16 @@
   }
 
   // ---------- aviso: chegou da sua watchlist ----------
-  async function checkNews(found) {
+  async function checkNews(found, known, unsure) {
     const sig = state.providers.map((p) => p.id).sort().join('|');
     const prev = LS.get('wlavail', null);
-    LS.set('wlavail', { v: 2, sig, ids: found.map((x) => x.id) });
-    if (!prev || prev.sig !== sig || prev.v !== 2) return; // primeira vez ou streamings mudaram: só guarda
-    const fresh = found.filter((x) => !prev.ids.includes(x.id) && !isHidden(x.id)).map((x) => x.id);
+    const same = !!prev && prev.sig === sig && prev.v === 3;
+    // o que não deu para conferir agora continua como estava
+    const keep = (list) => (same ? unsure.filter((id) => list.includes(id)) : []);
+    LS.set('wlavail', { v: 3, sig, ids: [...found.map((x) => x.id), ...keep(prev?.ids || [])], all: [...known, ...keep(prev?.all || [])] });
+    if (!same) return; // primeira vez ou streamings mudaram: só guarda
+    // só é novidade se o filme já estava na watchlist antes e ainda não estava nos streamings
+    const fresh = found.filter((x) => prev.all.includes(x.id) && !prev.ids.includes(x.id) && !isHidden(x.id)).map((x) => x.id);
     if (!fresh.length) return;
     const ch = LS.get('chegou', { items: [] });
     const now = Date.now();
@@ -1372,6 +1511,7 @@
     if (!state.lb) return bEmpty('b-cinema', 'Envie seus dados do Letterboxd para ver as estreias.');
     const taste = await getTaste(() => {}, { onlyMe: true }).catch(() => null);
     const ppl = await seenPeople();
+    buildSeen();
     const dN = taste?.p.dN || {};
     const aN = taste?.p.aN || {};
     const stD = taste?.p.st.d || {};
@@ -1835,6 +1975,15 @@
   }
   const sheetOpen = (name) => $(`#sheet-root .sheet[data-name="${name}"]`);
 
+  // Mostra um erro dentro da janela aberta
+  function sheetError(text) {
+    const sb = $('#sheet-root .sb');
+    if (!sb) return;
+    let el = sb.querySelector('.msg.err');
+    if (!el) { el = document.createElement('p'); el.className = 'msg err'; el.setAttribute('role', 'alert'); sb.append(el); }
+    el.textContent = text;
+  }
+
   let toastT;
   let undoFn = null;
   function toast(text, undo) {
@@ -2067,10 +2216,29 @@
     if (c('#onb-next2')) { if (!showOnboarding()) start(); return; }
     if (c('#onb-done')) { if (state.providers.length) start(); return; }
     if (c('#onb-off')) { state.off = true; LS.set('off', true); start(); return; }
-    if (c('[data-logout]')) { clearTimeout(pushT); await pushData(); clearDevice(); location.reload(); return; }
-    if (c('[data-reset]')) {
+    if ((b = c('[data-logout]'))) {
+      b.disabled = true;
+      if (!(await pushData())) { sheetError('Há mudanças que ainda não foram salvas no servidor. Confira sua internet e tente de novo.'); b.disabled = false; return; }
+      clearDevice();
+      location.reload();
+      return;
+    }
+    if ((b = c('[data-reset]'))) {
+      b.disabled = true;
+      b.textContent = 'Apagando…';
+      wiping = true;
       clearTimeout(pushT);
-      if (state.token) { try { await api('/dados', { method: 'DELETE' }); } catch { /* segue apagando daqui */ } }
+      pushT = null;
+      await pushing; // um envio que já saiu termina antes, para não recriar os dados depois
+      let ok = false;
+      try { ok = (await api('/dados', { method: 'DELETE' })).ok; } catch { /* sem internet */ }
+      if (!ok) { // só apaga daqui depois que o servidor confirmar
+        wiping = false;
+        b.disabled = false;
+        b.textContent = 'Tentar de novo';
+        sheetError('Não consegui apagar: seus dados continuam guardados. Confira sua internet e tente de novo.');
+        return;
+      }
       clearDevice();
       location.reload();
     }
@@ -2089,8 +2257,10 @@
   addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
   // Ao fechar ou esconder a aba, manda já para o servidor o que estiver pendente
-  const flush = () => { if (pushT) { clearTimeout(pushT); pushT = null; pushData(true); } };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+  const flush = () => { if (hasPend()) { clearTimeout(pushT); pushT = null; pushData(true); } };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); else resync(); });
+  addEventListener('focus', () => resync());
+  addEventListener('online', () => { pushData(); });
   addEventListener('pagehide', flush);
 
   const clearDevice = () => { try { for (const k of Object.keys(localStorage)) if (k.startsWith('rbx:')) localStorage.removeItem(k); } catch { /* ignora */ } };

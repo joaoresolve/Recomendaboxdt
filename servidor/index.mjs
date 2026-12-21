@@ -299,6 +299,36 @@ const server = http.createServer(async (req, res) => {
       return send(res, 405, { erro: 'Método não permitido.' });
     }
 
+    // Recebe só o que mudou num aparelho e junta com o que já está guardado, sem mexer no resto.
+    // dados: {chave: valor novo}; escondidos: {id do filme: dados, ou null para mostrar de novo}
+    if (path === '/dados/mudar' && req.method === 'POST') {
+      if (!db) return send(res, 503, { erro: 'O banco de dados não está configurado no Railway.' });
+      const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+      let body;
+      try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, e.status || 400, { erro: e.status === 413 ? 'Dados grandes demais.' : 'Dados inválidos.' }); }
+      const dados = body?.dados ?? {};
+      const esc = body?.escondidos ?? {};
+      if (!isObj(dados) || !isObj(esc)) return send(res, 400, { erro: 'Dados inválidos.' });
+      const c = await db.connect();
+      try {
+        await c.query('begin');
+        await c.query(`insert into rbx_dados (id, conteudo) values (1, '{}') on conflict (id) do nothing`);
+        const r = await c.query('select conteudo from rbx_dados where id = 1 for update'); // um aparelho de cada vez
+        const novo = { ...(r.rows[0]?.conteudo || {}), ...dados };
+        if (Object.keys(esc).length) {
+          const h = new Map(Object.entries(novo.hidden || {}));
+          for (const [id, x] of Object.entries(esc)) { if (x) h.set(id, x); else h.delete(id); }
+          novo.hidden = Object.fromEntries(h);
+        }
+        const u = await c.query('update rbx_dados set conteudo = $1, atualizado = now() where id = 1 returning atualizado', [JSON.stringify(novo)]);
+        await c.query('commit');
+        return send(res, 200, { atualizado: u.rows[0]?.atualizado });
+      } catch (e) {
+        await c.query('rollback').catch(() => {});
+        throw e;
+      } finally { c.release(); }
+    }
+
     if (path === '/filmes' && req.method === 'POST') {
       if (!TMDB_KEY) return send(res, 500, { erro: 'A chave do TMDB ainda não foi configurada no Railway.' });
       let itens;
